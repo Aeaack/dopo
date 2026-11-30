@@ -11,6 +11,7 @@ from __future__ import annotations
 import bisect
 import re
 import threading
+import time
 import unicodedata
 
 import httpx
@@ -24,6 +25,9 @@ HEADERS = {"Referer": "https://music.163.com/", "User-Agent": "Mozilla/5.0 (Wind
 _TS = re.compile(r"\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 # 开头的制作信息（作词 / 作曲 / 编曲 …）不当作歌词显示
 _CREDIT = re.compile(r"^\s*[^\s:：]{1,12}\s*[:：]")
+# 网络失败（超时、代理不可用）不当成“这首歌没有歌词”：先冷却，再重试几次
+RETRY_DELAY = 15.0
+MAX_TRIES = 3
 
 
 def _name(value: str) -> str:
@@ -76,6 +80,8 @@ class LyricsService(QtCore.QObject):
         self._client = httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0), headers=HEADERS)
         self._cache: dict[str, Lyrics | None] = {}
         self._pending: set[str] = set()
+        self._tries: dict[str, int] = {}        # 网络失败次数
+        self._retry_at: dict[str, float] = {}   # 下一次允许重试的时间
         self._lock = threading.Lock()
 
     @staticmethod
@@ -94,18 +100,36 @@ class LyricsService(QtCore.QObject):
                 return self._cache[k]
             if k in self._pending:
                 return None
+            if self._tries.get(k, 0) >= MAX_TRIES or time.monotonic() < self._retry_at.get(k, 0.0):
+                return None
             self._pending.add(k)
         run_bg(self._fetch, dict(m), on_done=lambda res, k=k: self._done(k, res),
-               on_error=lambda e, k=k: self._done(k, None))
+               on_error=lambda e, k=k: self._failed(k))
         return None
 
     def _done(self, k: str, res):
         with self._lock:
             self._pending.discard(k)
+            self._tries.pop(k, None)
+            self._retry_at.pop(k, None)
             self._cache[k] = res
             if len(self._cache) > 200:
                 self._cache.pop(next(iter(self._cache)))
         self.ready.emit(k)
+
+    def _failed(self, k: str):
+        """网络失败：按次数冷却后重试，重试用尽才把这首歌记为没有歌词。"""
+        with self._lock:
+            self._pending.discard(k)
+            tries = self._tries.get(k, 0) + 1
+            self._tries[k] = tries
+            if tries >= MAX_TRIES:
+                self._retry_at.pop(k, None)
+                self._cache[k] = None
+                if len(self._cache) > 200:
+                    self._cache.pop(next(iter(self._cache)))
+            else:
+                self._retry_at[k] = time.monotonic() + RETRY_DELAY * tries
 
     # ---------------- 网络 ----------------
     def _fetch(self, m: dict) -> Lyrics | None:

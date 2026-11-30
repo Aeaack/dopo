@@ -1,8 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 import httpx
 
-from wisland.services.lyrics import LyricsService
+from wisland.core.config import cfg
+from wisland.services.lyrics import Lyrics, LyricsService
 
 
 TRACK = {"app_name": "Spotify", "title": "富士山下", "artist": "Eason Chan",
@@ -52,3 +54,39 @@ class LyricsTests(unittest.TestCase):
 
     def test_new_timeline_retries_matching(self):
         self.assertNotEqual(LyricsService.key(dict(TRACK, duration=0)), LyricsService.key(TRACK))
+
+
+class LyricsRetryTests(unittest.TestCase):
+    """网络失败不能当成“这首歌没有歌词”，否则整首歌都不会再查。"""
+
+    def setUp(self):
+        override = patch.dict(cfg.data, media={"lyrics": True})
+        override.start()
+        self.addCleanup(override.stop)
+        self.service = LyricsService()
+        self.service._client.close()          # 不连真实网络
+        self.key = LyricsService.key(TRACK)
+
+    def test_network_failure_is_retried_after_a_cooldown(self):
+        with patch("wisland.services.lyrics.time.monotonic", return_value=100.0):
+            self.service._failed(self.key)
+        self.assertNotIn(self.key, self.service._cache)
+        with patch("wisland.services.lyrics.run_bg") as request:
+            with patch("wisland.services.lyrics.time.monotonic", return_value=101.0):
+                self.assertIsNone(self.service.get(TRACK))
+                request.assert_not_called()          # 冷却中不重复请求
+            with patch("wisland.services.lyrics.time.monotonic", return_value=200.0):
+                self.assertIsNone(self.service.get(TRACK))
+                request.assert_called_once()
+        self.service._done(self.key, Lyrics([(0.0, "Song")], []))
+        self.assertIn(self.key, self.service._cache)
+        self.assertNotIn(self.key, self.service._tries)
+
+    def test_repeated_failures_stop_requesting_and_cache_no_lyrics(self):
+        for now in (0.0, 100.0, 200.0):
+            with patch("wisland.services.lyrics.time.monotonic", return_value=now):
+                self.service._failed(self.key)
+        self.assertIsNone(self.service._cache[self.key])
+        with patch("wisland.services.lyrics.run_bg") as request:
+            self.assertIsNone(self.service.get(TRACK))
+            request.assert_not_called()
