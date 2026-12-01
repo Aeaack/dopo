@@ -471,6 +471,15 @@ def main():
     if island.passthrough():
         compact.set_view("pet")
     island.nav.add_right_button(G.GEAR, "设置", lambda: show_menu(QtGui.QCursor.pos()))
+    # 穿透开关：和主页那个「可穿透」同一个图标，尺寸跟齿轮一致
+    nav_pt = island.nav.add_right_button(
+        G.POINTER, "可穿透", lambda: island.set_passthrough(not island.passthrough()))
+
+    def sync_nav_pt(on):
+        nav_pt.set_active(bool(on))
+        nav_pt.setToolTip("退出穿透（岛上连按两次右键）" if on else "可穿透")
+    island.passthrough_changed.connect(sync_nav_pt)
+    sync_nav_pt(island.passthrough())
 
     tray = QtWidgets.QSystemTrayIcon(QtGui.QIcon(glyph_pixmap(G.APPS, 32, QtGui.QColor("#4f8cff"))), app)
     tray.setToolTip("wisland 灵动岛")

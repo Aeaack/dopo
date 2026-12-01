@@ -327,6 +327,7 @@ class Island(QtWidgets.QWidget):
         self._opacity: QtWidgets.QGraphicsOpacityEffect | None = None
         default = cfg.get("island.last_tab") or cfg.get("island.default_tab", "home")
         self._page_key = default if default in self.nav.keys() else self.nav.keys()[0]
+        self._collapsed_at = 0.0        # 上次收起的时刻
         self.nav.set_current(self._page_key)
         self.stack.setCurrentWidget(self.page_by_key[self._page_key])
 
@@ -432,7 +433,7 @@ class Island(QtWidgets.QWidget):
             return
         if not self.expanded:
             # 打开时停留在上次收起前的页面（热键 / 托盘等指定了页面的除外）
-            self.show_page(page or self._page_key)
+            self.show_page(self._pick_tab(page))
         elif page:
             self.show_page(page)
         if not self.expanded:
@@ -451,9 +452,18 @@ class Island(QtWidgets.QWidget):
             self.expanded_changed.emit(True)
         self._kick()
 
+    def _pick_tab(self, page):
+        if page:
+            return page
+        idle = float(cfg.get("island.reset_tab_after_s", 600) or 0)
+        if idle > 0 and self._collapsed_at and (time.monotonic() - self._collapsed_at) >= idle:
+            return "home"
+        return self._page_key
+
     def collapse(self):
         if not self.expanded or self.pinned():     # 图钉：保持展开
             return
+        self._collapsed_at = time.monotonic()
         self.expanded = False
         self.content_a.snap(0)
         self.content.hide()                   # 立即隐藏内容，玻璃形状再收回胶囊

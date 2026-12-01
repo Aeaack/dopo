@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import threading
 import time
 import winreg
@@ -31,6 +32,30 @@ SKIP_GROUPS = {"GLOBAL", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"
 GROUP_TYPES = {"Selector", "URLTest", "Fallback", "LoadBalance", "Relay"}
 DELAY_URL = "http://www.gstatic.com/generate_204"
 
+
+
+def _set_verge_flag(key: str, value: bool) -> bool:
+    """改 Verge 自身设置（verge.yaml 里的 enable_tun_mode / enable_system_proxy）。
+
+    只对内核 PATCH /configs 是运行时行为，Verge 的界面读的是这份文件，所以必须两边一起改，
+    否则会出现「开关点了、Verge 里没变」的错觉。只替换目标行，保留文件原有格式与注释。"""
+    d = expand(cfg.get("clash.config_dir") or "")
+    p = os.path.join(d, "verge.yaml")
+    if not os.path.exists(p):
+        return False
+    try:
+        with open(p, encoding="utf-8") as f:
+            text = f.read()
+        new, n = re.subn(rf"(?m)^{key}:\s*\w+", f"{key}: {'true' if value else 'false'}", text, count=1)
+        if not n or new == text:
+            return False
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(tmp, p)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 class ClashError(Exception):
     pass
@@ -381,7 +406,13 @@ class ClashService(QtCore.QObject):
                on_done=self._after_change)
 
     def set_tun(self, enable: bool):
-        run_bg(self._request, "PATCH", "/configs", {"tun": {"enable": bool(enable)}}, on_done=self._after_change)
+        enable = bool(enable)
+
+        def work():
+            self._request("PATCH", "/configs", {"tun": {"enable": enable}})
+            _set_verge_flag("enable_tun_mode", enable)     # 同步 Verge 自己的开关，否则它界面不变
+            return True
+        run_bg(work, on_done=self._after_change, on_error=lambda e: None)
 
     def test_delay(self, name: str, cb: Callable[[int | None], None]):
         """测速 -> cb(ms 或 None)（主线程回调）。"""
@@ -396,8 +427,11 @@ class ClashService(QtCore.QObject):
         run_bg(work, on_done=lambda ms: (cb(ms), self._after_change()), on_error=lambda e: cb(None))
 
     def set_sysproxy(self, enable: bool):
+        enable = bool(enable)
+
         def work():
             write_sysproxy(enable, int(cfg.get("clash.proxy_port") or 7897))
+            _set_verge_flag("enable_system_proxy", enable)
         run_bg(work, on_done=self._after_change)
 
     def open_app(self):

@@ -34,6 +34,7 @@ DEFAULTS: dict = {
         "pinned": False,            # 旧版"保持展开"（兼容）
         "compact_view": "clock",    # 收起态视图：clock / pet / music（滚轮切换）
         "edge_strip": False,        # 收起时仅显示沿吸附边的 4 像素细条
+        "reset_tab_after_s": 600,   # 收起超过这么久（秒）再打开时回到主页；0 = 总是记住上次的页面
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
     },
@@ -136,7 +137,10 @@ DEFAULTS: dict = {
         "player_title": "",           # 播放器窗口标题关键字（截图用），如 "Kazumi"
         "source": "",
     },
-    "clipboard": {"max": 10},      # 只保留最近 10 条（置顶的不计）
+    "clipboard": {
+        "max": 10,                  # 非置顶条目最多保留几条（另有一条 72 小时的时间上限）
+        "restore_on_start": True,   # 启动时把最近一条放回系统剪贴板
+    },      # 只保留最近 10 条（置顶的不计）
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],
