@@ -172,5 +172,25 @@
       "name": "文件资源管理器",
       "path": "C:/Windows/explorer.exe"
     }
-  ]
+  ],
+  "mihome": {
+    "enabled": true,
+    "poll_s": 10,
+    "devices": [
+      {
+        "name": "客厅灯",
+        "ip": "192.168.1.23",
+        "token": "<32 位 token>",
+        "kind": "light",
+        "model": "yeelink.light.color8"
+      },
+      {
+        "name": "插座",
+        "ip": "192.168.1.31",
+        "token": "<32 位 token>",
+        "kind": "plug",
+        "model": "chuangmi.plug.212a01"
+      }
+    ]
+  }
 }

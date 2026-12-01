@@ -82,10 +82,17 @@ class _RightClickHook:
     只在穿透模式开启时安装，回调对非右键消息立即放行。"""
     WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0204, 0x0205
 
+    DOUBLE_S = 0.45              # 两次右键间隔小于这个值算双击
+    MENU_DELAY_MS = 260          # 单击时延迟弹菜单，给双重点击留判断时间
+
     def __init__(self, island):
         self.island = island
         self.handle = None
         self._proc = None
+        self._last_up = 0.0
+        self._pending: QtCore.QPoint | None = None
+        self._menu_timer = QtCore.QTimer(singleShot=True, interval=self.MENU_DELAY_MS)
+        self._menu_timer.timeout.connect(self._fire_menu)
 
     def install(self):
         if self.handle:
@@ -128,15 +135,40 @@ class _RightClickHook:
                 ly = sg.y() + (info.pt.y - sg.y()) / dpr
                 if isl.isVisible() and isl._inside(QtCore.QPoint(round(lx), round(ly))):
                     if wparam == self.WM_RBUTTONUP:
-                        pos = QtCore.QPoint(round(lx), round(ly))
-                        QtCore.QTimer.singleShot(0, lambda: isl.menu_requested.emit(pos))
+                        self._pending = QtCore.QPoint(round(lx), round(ly))
+                        self.on_right_up(time.monotonic())
                     return 1          # 吞掉右键，不传给下面的窗口
             return u.CallNextHookEx(self.handle, code, wparam, lparam)
 
         self._proc = HOOKPROC(proc)
         self.handle = u.SetWindowsHookExW(14, self._proc, k.GetModuleHandleW(None), 0)
 
+    def on_right_up(self, now: float) -> bool:
+        """右键抬起：命中双击窗口就取消穿透，否则排队弹菜单。返回 True 表示判定为双击。"""
+        if now - self._last_up <= self.DOUBLE_S:
+            self._menu_timer.stop()
+            self._last_up = 0.0
+            self._pending = None
+            QtCore.QTimer.singleShot(0, self._double_clicked)
+            return True
+        self._last_up = now
+        self._menu_timer.start()
+        return False
+
+    def _double_clicked(self):
+        popup = QtWidgets.QApplication.activePopupWidget()
+        if popup is not None:
+            popup.close()
+        self.island.exit_passthrough()
+
+    def _fire_menu(self):
+        pos, self._pending = self._pending, None
+        if pos is not None:
+            self.island.menu_requested.emit(pos)
+
     def remove(self):
+        self._menu_timer.stop()
+        self._pending = None
         if self.handle:
             self._u.UnhookWindowsHookEx(self.handle)
         self.handle = None
@@ -1245,6 +1277,14 @@ class Island(QtWidgets.QWidget):
         if on and self.expanded and not self.pinned():
             self.collapse()
         self.passthrough_changed.emit(bool(on))
+
+    def exit_passthrough(self):
+        """穿透状态下连按两次右键：退出穿透（钩子在自己回调里卸载会崩，调用方用单次定时器延后）。"""
+        if not self.passthrough():
+            return
+        self.set_passthrough(False)
+        self.activity({"glyph": G.EYE, "title": "已退出穿透"}, 1.6)
+        self._kick()
 
     def _apply_passthrough(self):
         """穿透 = 鼠标完全穿过（WS_EX_TRANSPARENT），只靠钩子响应右键。"""

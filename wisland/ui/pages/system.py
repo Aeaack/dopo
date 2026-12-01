@@ -5,14 +5,51 @@ from __future__ import annotations
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.bg import run_bg
+from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Segmented, Slider, Sparkline,
                        Themed, Tile, fmt_bytes, hbox, painter, vbox)
 from .base import Page
+from .mihome import HOLD_MS, HideBadge
 
 Qt = QtCore.Qt
 MODES = [("rule", "规则"), ("global", "全局"), ("direct", "直连")]
+GLYPH_BY_KIND = {"light": G.SUN, "plug": G.BOLT, "ac": G.CLOUD, "fan": G.SPEED, "sensor": G.PULSE}
+
+
+class MiTile(Tile):
+    """米家设备磁贴：单击开关，滚轮调亮度 / 温度，长按出现红色删除点。"""
+    adjust = QtCore.Signal(int)
+
+    def __init__(self, glyph: str, title: str, page, ip: str, idx: int):
+        super().__init__(glyph, title)
+        self.page, self.ip, self.idx = page, ip, idx
+        self.badge = HideBadge(self)
+        self.badge.clicked.connect(lambda: page.hide_device(ip))
+        self._hold = QtCore.QTimer(self, singleShot=True, interval=HOLD_MS)
+        self._hold.timeout.connect(page.enter_edit)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.badge.move(self.width() - self.badge.width() - 2, 2)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._hold.start()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._hold.stop()
+        super().mouseReleaseEvent(e)
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        if dy:
+            self.adjust.emit(1 if dy > 0 else -1)
+            e.accept()
+            return
+        super().wheelEvent(e)
 
 
 def short_node(name: str) -> str:
@@ -89,17 +126,21 @@ class ControlsPage(Page):
         self.bt.clicked.connect(lambda: self._toggle("bt"))
         self.proxy.clicked.connect(lambda: ctx.clash.set_sysproxy(not self._clash.get("sysproxy")))
         self.tun.clicked.connect(lambda: ctx.clash.set_tun(not self._clash.get("tun")))
-        grid = QtWidgets.QGridLayout()
-        grid.setSpacing(8)
+        self._grid = QtWidgets.QGridLayout()
+        self._grid.setSpacing(8)
         for i, t in enumerate((self.wifi, self.bt, self.proxy, self.tun)):
-            grid.addWidget(t, i // 2, i % 2)
+            self._grid.addWidget(t, i // 2, i % 2)
+
+        # 米家设备磁贴：按服务里的设备列表（已过滤被隐藏的）生成，顺序与米家页一致
+        self.mi_tiles: list[MiTile] = []
+        self._rebuild_mi()
 
         # Clash 卡片
         self.card = Card(radius=18)
         self.mode = Segmented([n for _, n in MODES])
         self.mode.setFixedWidth(168)
         self.mode.changed.connect(lambda i: ctx.clash.set_mode(MODES[i][0]))
-        self.node = PillButton("节点", G.GLOBE, height=28)
+        self.node = PillButton("节点", G.GLOBE, height=28)   # 超长时尾部省略成 ⋯
         self.node.clicked.connect(self._node_menu)
         self.node.setMaximumWidth(190)
         self.speed = Label("", 11.5, level=2, num=True)
@@ -112,9 +153,41 @@ class ControlsPage(Page):
         for w in (self.card, self.proxy, self.tun):
             w.hide()
         gw = QtWidgets.QWidget()
-        gw.setLayout(grid)
+        gw.setLayout(self._grid)
         gw.setFixedWidth(270)
         self.setLayout(hbox((left, 1), vbox(None, gw, None), spacing=10))
+
+    # --- 米家磁贴 ---
+    def _rebuild_mi(self):
+        for t in self.mi_tiles:
+            self._grid.removeWidget(t)
+            t.setParent(None)
+            t.deleteLater()
+        self.mi_tiles = []
+        svc = self.ctx.mihome
+        for i in svc.visible("tile")[:6]:
+            dev = svc.devices[i]
+            tile = MiTile(GLYPH_BY_KIND.get(dev.kind, G.BOLT), dev.name, self, dev.ip, i)
+            tile.clicked.connect(lambda _=False, i=i: self.ctx.mihome.toggle(i))
+            tile.adjust.connect(lambda d, i=i: self._mi_wheel(i, d))
+            self._grid.addWidget(tile, 2 + i // 2, i % 2)
+            self.mi_tiles.append(tile)
+        rows = (len(self.mi_tiles) + 1) // 2
+        self.set_height(180 + (60 * rows if rows else 0))
+        if self.ctx.mihome.state:
+            self.set_mihome({"devices": self.ctx.mihome.state})
+
+    def enter_edit(self):
+        for t in self.mi_tiles:
+            t.badge.show()
+
+    def exit_edit(self):
+        for t in self.mi_tiles:
+            t.badge.hide()
+
+    def hide_device(self, ip: str):
+        self.exit_edit()
+        self.ctx.mihome.hide(ip, "tile")
 
     def _toggle(self, kind: str):
         """可用就切换开关；检测不到（台式机没蓝牙 / 驱动不支持）时打开对应的系统设置页。"""
@@ -178,10 +251,40 @@ class ControlsPage(Page):
             delay = d.get("delay")
             node = short_node(d.get("node") or "—")
             self.node.set_text(f"{node}" + (f"  {delay}ms" if delay else ""))
+            self.node.setToolTip(d.get("node") or node)     # 省略号截断后，悬停看完整节点名
         else:
             self.clash_state.setText("Clash 未运行")
             self.speed.setText(d.get("error") or "")
             self.node.set_text("—")
+
+    # --- 米家 ---
+    def set_mihome(self, d: dict):
+        rows = d.get("devices") or []
+        for i, t in enumerate(self.mi_tiles):
+            st = rows[i] if i < len(rows) else {}
+            if not st.get("online"):
+                t.set_state(False, st.get("error") or "离线", False)
+                continue
+            kind, on = st.get("kind"), bool(st.get("on"))
+            if kind == "sensor":
+                t.set_state(False, st.get("extra") or "在线")
+            elif kind == "ac":
+                sub = f"开 · {st['temp']}°C" if on and st.get("temp") else ("开" if on else "关")
+                t.set_state(on, sub)
+            elif st.get("level") is not None:
+                t.set_state(on, f"{'开' if on else '关'} · {st['level']}%")
+            else:
+                t.set_state(on, "开" if on else "关")
+
+    def _mi_wheel(self, i: int, delta: int):
+        st = self.ctx.mihome.state
+        if not (0 <= i < len(st)):
+            return
+        s = st[i]
+        if s.get("kind") == "ac" and s.get("temp") is not None:
+            self.ctx.mihome.set_temp(i, s["temp"] + delta)
+        elif s.get("level") is not None:
+            self.ctx.mihome.set_level(i, s["level"] + delta * 5)
 
     def _node_menu(self):
         d = self._clash

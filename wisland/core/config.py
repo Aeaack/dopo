@@ -91,6 +91,16 @@ DEFAULTS: dict = {
         "proxy_port": 7897,
         "app": "",                   # clash-verge.exe 路径（「打开 Clash Verge」按钮用）
     },
+    "mihome": {
+        # 本地直连（UDP 54321，不经小米云）：每台设备需要 IP + 32 位 token + 型号
+        "enabled": True,
+        "poll_s": 10,               # 状态轮询间隔（秒）
+        "hidden": [],               # 米家页隐藏的设备 IP（长按卡片右上角红点；右键菜单可恢复）
+        "hidden_tiles": [],         # 控制页方块隐藏的设备 IP（两处互不影响）
+        "devices": [],              # 例：{"name":"客厅灯","ip":"192.168.1.23","token":"<32 位>","kind":"light","model":"yeelink.light.color8"}
+        # kind: light / plug / ac / fan / sensor；默认 siid/piid 见 services/mihome.py，
+        # 型号不同可用 "props": {"power": [2, 1], "brightness": [2, 2]} 覆盖
+    },
     "translate": {
         "api_key": "",
         "base_url": "https://api.deepseek.com",

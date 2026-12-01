@@ -142,20 +142,117 @@ class IconButton(Hoverable):
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
 
 
+ELLIPSIS = "\u22ef"        # 文本里用的居中三点（自绘省略号时不用它）
+DOT_R = 1.15               # 自绘省略号的点半径
+DOT_GAP = 3.6              # 点与点的间隙
+
+
+def ellipsis_width() -> float:
+    """自绘省略号占的宽度（3 个点 + 2 个间隙）。"""
+    return 3 * DOT_R * 2 + 2 * DOT_GAP
+
+
+def draw_ellipsis(p: QtGui.QPainter, x: float, ymid: float, color: QtGui.QColor):
+    """自绘居中三点。字体里的 "…" / "⋯" 自带很宽的左右边距，直接排版会在字与点之间留一块空，
+    这里用矢量点画，间距和垂直位置都可控。"""
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    for i in range(3):
+        cx = x + DOT_R + i * (DOT_R * 2 + DOT_GAP)
+        p.drawEllipse(QtCore.QPointF(cx, ymid), DOT_R, DOT_R)
+
+
+def truncate_right(text: str, fm: QtGui.QFontMetrics, width: float) -> str:
+    """按像素宽度截断（不附加省略号）。切点落在词中间时退回空格，避免 "[01⋯" 这种残片。"""
+    if width <= 0:
+        return ""
+    if fm.horizontalAdvance(text) <= width:
+        return text
+    out = ""
+    for ch in text:
+        if fm.horizontalAdvance(out + ch) > width:
+            break
+        out += ch
+    if 0 < len(out) < len(text) and not out[-1].isspace() and not text[len(out)].isspace():
+        trimmed = out[:out.rfind(" ")] if " " in out else out
+        if trimmed.strip():
+            out = trimmed
+    return out.rstrip()
+
+
+def elide_right(text: str, fm: QtGui.QFontMetrics, width: int) -> str:
+    """尾部省略的纯文本版本（给测试 / 需要字符串的场合用）。"""
+    if fm.horizontalAdvance(text) <= width:
+        return text
+    return truncate_right(text, fm, width - ellipsis_width()) + ELLIPSIS
+
+
+def elide_middle(text: str, fm: QtGui.QFontMetrics, width: int, head_ratio: float = 0.56) -> str:
+    """按像素宽度做中间省略。Qt 的 ElideMiddle 是按字符数对半切，中英混排时会切碎尾部词组，这里改成按宽度分配。"""
+    if width <= 0:
+        return ""
+    if fm.horizontalAdvance(text) <= width:
+        return text
+    ell = ELLIPSIS
+    avail = width - fm.horizontalAdvance(ell)
+    if avail <= fm.horizontalAdvance("M"):
+        return ell
+    head_budget = int(avail * head_ratio)          # 头部略长，尾部的延迟 / 后缀也能完整保留
+    tail_budget = avail - head_budget
+    head = ""
+    for ch in text:
+        if fm.horizontalAdvance(head + ch) > head_budget:
+            break
+        head += ch
+    tail = ""
+    for ch in reversed(text):
+        if fm.horizontalAdvance(ch + tail) > tail_budget:
+            break
+        tail = ch + tail
+    if len(head) + len(tail) >= len(text):         # 兜底：两端重叠说明预算算错了
+        return fm.elidedText(text, Qt.TextElideMode.ElideRight, width)
+    # 省略点不要切在词中间（"[01] 专线" 不该只剩 "] 专线"）：能退到空格就退，退没了就保持原样
+    cut_h, cut_t = len(head), len(text) - len(tail)
+    if 0 < cut_h < len(text) and not text[cut_h - 1].isspace() and not text[cut_h].isspace():
+        trimmed = head.rstrip()
+        trimmed = trimmed[:trimmed.rfind(" ")] if " " in trimmed else trimmed
+        if trimmed.strip():
+            head = trimmed
+    if 0 < cut_t < len(text) and not text[cut_t].isspace() and not text[cut_t - 1].isspace():
+        nxt = text.find(" ", cut_t)
+        if nxt != -1:
+            tail = text[nxt:]
+    return head.rstrip() + ell + tail.lstrip()
+
+
 class PillButton(Hoverable):
-    """胶囊按钮：图标 + 文字。"""
-    def __init__(self, text: str, glyph: str = "", parent=None, height: int = 30, primary: bool = False):
+    """胶囊按钮：图标 + 文字。elide 控制文字过长时省略号的位置。"""
+    def __init__(self, text: str, glyph: str = "", parent=None, height: int = 30, primary: bool = False,
+                 elide=Qt.TextElideMode.ElideRight):
         super().__init__(parent)
         self.text = text
         self.glyph = glyph
         self.primary = primary
+        self.elide = elide
         self.setFixedHeight(height)
         self._fit()
 
     def _fit(self):
         fm = QtGui.QFontMetrics(ui_font(12.5, W.Medium))
-        w = fm.horizontalAdvance(self.text) + 26 + (20 if self.glyph else 0)
-        self.setMinimumWidth(min(w, self.maximumWidth()))
+        # 只记录"自然宽度"作为 sizeHint，绝不用它当最小宽度：卡片给不出这么宽时（比如 Clash 节点名很长）
+        # 最小宽度会顶住布局，胶囊只能往右溢出被卡片裁掉，看起来像被切了一半——收缩交给 sizeHint / minimumSizeHint。
+        self._natural = fm.horizontalAdvance(self.text) + 26 + (20 if self.glyph else 0)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QtCore.QSize:
+        return QtCore.QSize(min(self._natural, self.maximumWidth()), self.height())
+
+    def minimumSizeHint(self) -> QtCore.QSize:
+        return QtCore.QSize(min(self._natural, 34 + (20 if self.glyph else 0)), self.height())
+
+    def setMaximumWidth(self, w: int):
+        super().setMaximumWidth(w)
+        self._fit()          # 先建对象再改上限时，sizeHint 要跟着收敛
 
     def set_text(self, t: str):
         self.text = t
@@ -182,8 +279,19 @@ class PillButton(Hoverable):
             x += 20
         p.setFont(ui_font(12.5, W.Medium))
         tw = r.right() - x - 11
-        p.drawText(QtCore.QRectF(x, r.y(), tw, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   QtGui.QFontMetrics(p.font()).elidedText(self.text, Qt.TextElideMode.ElideRight, int(tw)))
+        fm = QtGui.QFontMetrics(p.font())
+        align = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
+        if self.elide == Qt.TextElideMode.ElideMiddle:
+            p.drawText(QtCore.QRectF(x, r.y(), tw, r.height()), align, elide_middle(self.text, fm, int(tw)))
+        else:
+            # 省略号改成自绘三点：字与点之间只留 3px，不再有字体自带的空白
+            ew = ellipsis_width() + 3 if fm.horizontalAdvance(self.text) > tw else 0
+            shown = truncate_right(self.text, fm, tw - ew) if ew else self.text
+            p.drawText(QtCore.QRectF(x, r.y(), tw, r.height()), align, shown)
+            if ew:
+                # 省略号靠右对齐：截断在词边界回退后会留下一点空隙，把点推到右侧留白处，前面的文字完全不动
+                dx = r.right() - 8 - ellipsis_width()
+                draw_ellipsis(p, max(dx, x + fm.horizontalAdvance(shown) + 3), r.center().y(), fg)
 
 
 class Label(QtWidgets.QWidget, Themed):
