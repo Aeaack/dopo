@@ -565,43 +565,104 @@ class AppTile(Hoverable):
                    self.last or "")
 
 
+KIND_GLYPHS = {"qq": G.CHAT, "wechat": G.MESSAGE, "mail": G.MAIL, "phone": G.PHONE}
+
+
 class HistoryList(QtWidgets.QWidget, Themed):
+    """通知列表：手机通知栏那种卡片样式——圆角卡片 + 应用图标 + 应用名/时间 + 标题/正文。"""
+
+    ROW_H = 68
+    GAP = 8
+    ICON = 36
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows: list[dict] = []
+        self._icons: dict[str, QtGui.QPixmap] = {}
         self._hook_theme()
 
     def set_rows(self, rows):
-        self.rows = rows[:30]
-        self.setFixedHeight(max(30, len(self.rows) * 30))
+        self.rows = rows[:20]
+        self.setFixedHeight(max(self.ROW_H, len(self.rows) * (self.ROW_H + self.GAP)))
         self.update()
+
+    # --- 应用图标：手机通知带原 App 图标就画图标，否则用品牌色 + 字形 ---
+    def _icon(self, r: dict) -> QtGui.QPixmap | None:
+        path = r.get("icon")
+        if not path:
+            return None
+        if path not in self._icons:
+            img = QtGui.QPixmap(path)
+            self._icons[path] = rounded_pixmap(img, self.ICON, 10) if not img.isNull() else QtGui.QPixmap()
+        pm = self._icons[path]
+        return pm if not pm.isNull() else None
 
     def paintEvent(self, e):
         p = painter(self)
         if not self.rows:
             p.setFont(ui_font(12))
             p.setPen(theme.text3())
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无通知")
             return
+        w = self.width()
         for i, r in enumerate(self.rows):
-            y = i * 30
-            col = KIND_COLORS.get(r.get("kind"), KIND_COLORS["other"])
+            y = i * (self.ROW_H + self.GAP)
+            card = QtCore.QRectF(0, y, w, self.ROW_H)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(col)
-            p.drawEllipse(QtCore.QPointF(10, y + 15), 4, 4)
-            p.setFont(ui_font(12.5, W.Medium))
+            p.setBrush(theme.card(0.92))
+            p.drawRoundedRect(card, 16, 16)
+
+            kind = r.get("kind") or "other"
+            ib = QtCore.QRectF(12, y + (self.ROW_H - self.ICON) / 2, self.ICON, self.ICON)
+            pm = self._icon(r)
+            if pm is not None:
+                p.drawPixmap(ib, pm, QtCore.QRectF(pm.rect()))
+            else:
+                p.setBrush(KIND_COLORS.get(kind, KIND_COLORS["other"]))
+                p.drawRoundedRect(ib, 10, 10)
+                p.setFont(icon_font(17))
+                p.setPen(QtGui.QColor("#ffffff"))
+                p.drawText(ib, Qt.AlignmentFlag.AlignCenter, KIND_GLYPHS.get(kind, G.BELL))
+
+            tx = ib.right() + 12
+            tw = max(40.0, w - tx - 74)
+
+            # 先把要显示的行算出来，再整体垂直居中（原来固定从顶部排，两行时会偏上）
+            if kind == "phone":
+                title = (r.get("title") or "").strip()
+                if not title or title.casefold() == (r.get("name") or "").strip().casefold():
+                    title = ""          # 和上面的应用名重复，这行不要
+            elif kind == "mail":
+                title = "新邮件"
+            else:
+                title = f"{r['sender']} 发来消息" if r.get("sender") else ""
+            lines = [t for t in (title, r.get("text") or "") if t][:2]
+
+            NAME_H, LINE_H = 18.0, 18.0
+            block = NAME_H + LINE_H * len(lines)
+            ty = y + max(0.0, (self.ROW_H - block) / 2)
+
+            # 应用名 + 时间
+            p.setFont(ui_font(12, W.DemiBold))
             p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(24, y, 80, 30), Qt.AlignmentFlag.AlignVCenter, r.get("name", ""))
-            kind = r.get("kind")
-            desc = "新邮件" if kind == "mail" else (f"{r['sender']} 发来消息" if r.get("sender") else "新消息")
-            p.setFont(ui_font(12.5))
-            p.setPen(theme.text2())
-            p.drawText(QtCore.QRectF(100, y, self.width() - 170, 30), Qt.AlignmentFlag.AlignVCenter,
-                       QtGui.QFontMetrics(p.font()).elidedText(desc, Qt.TextElideMode.ElideRight, self.width() - 170))
-            p.setFont(ui_font(11.5, num=True))
+            name = r.get("name") or kind
+            p.drawText(QtCore.QRectF(tx, ty, tw, NAME_H),
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                       QtGui.QFontMetrics(p.font()).elidedText(name, Qt.TextElideMode.ElideRight, tw))
+            p.setFont(ui_font(10.5, num=True))
             p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(self.width() - 64, y, 60, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            p.drawText(QtCore.QRectF(w - 74, ty, 62, NAME_H),
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        time.strftime("%H:%M", time.localtime(r.get("time", 0))))
+
+            # 标题 / 正文
+            for j, line in enumerate(lines):
+                first = j == 0
+                p.setFont(ui_font(12.5) if first else ui_font(11.5))
+                p.setPen(theme.text() if first else theme.text3())
+                p.drawText(QtCore.QRectF(tx, ty + NAME_H + j * LINE_H, tw, LINE_H),
+                           Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                           QtGui.QFontMetrics(p.font()).elidedText(line, Qt.TextElideMode.ElideRight, tw))
 
 
 class MessagesPage(Page):
@@ -613,6 +674,7 @@ class MessagesPage(Page):
             "qq": AppTile("qq", "QQ", G.CHAT),
             "wechat": AppTile("wechat", "微信", G.MESSAGE),
             "mail": AppTile("mail", "邮件", G.MAIL),
+            "phone": AppTile("phone", "手机", G.PHONE),
         }
         for k, t in self.tiles.items():
             t.clicked.connect(lambda k=k: self._open(k))
@@ -635,6 +697,8 @@ class MessagesPage(Page):
     def _clear_all(self):
         for k in list(self.ctx.notify.counts):
             self.ctx.notify.clear(k)
+        self.ctx.notify.clear_history()      # 已读 = 计数归零 + 列表清空
+        self.refresh()
 
     def refresh(self):
         counts = self.ctx.notify.counts

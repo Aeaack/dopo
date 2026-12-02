@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 """消息提醒：QQ / 微信 / 邮件。
 
-三个来源：
+三个来源（另有手机镜像，见下）：
   A. 轮询 Windows 通知数据库 wpndatabase.db（只读），新出现的 toast 按 PrimaryId 前缀映射。
   B. UI 收到 HSHELL_FLASH 时调用 on_flash(hwnd)，按进程名映射（8 秒内同类去重）。
   C. 邮件兜底：每 20 秒检查 Thunderbird 各账户 INBOX mbox 文件是否变大。
 
+手机镜像：OPPO 互联等"手机投屏到 PC"的工具会把手机通知转成 Windows toast，
+标题形如「手机微信 | 张三」，正文是通知内容。映射表里把它的 AUMID 配上即可读取。
+
 隐私：不对外暴露消息正文；邮件连发件人都不带。QQ/微信 仅可选带 "sender"（toast 第一行文字）。
+手机通知按 notify.phone_preview 决定是否保留正文（默认开，否则只留应用名和标题）。
 """
 from __future__ import annotations
 
@@ -46,6 +50,75 @@ def filetime_to_epoch(ft) -> float:
 
 
 _TEXT_RE = re.compile(r"<text\b[^>]*>(.*?)</text>", re.S | re.I)
+_LOGO_RE = re.compile(r"<image\b[^>]*src=\"([^\"]+)\"[^>]*placement=\"appLogoOverride\"", re.S | re.I)
+
+
+def toast_texts(payload) -> list[str]:
+    """toast XML 里所有 <text>，按出现顺序。"""
+    out = []
+    try:
+        s = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) else str(payload or "")
+        for m in _TEXT_RE.finditer(s):
+            t = re.sub(r"<[^>]+>", "", m.group(1))
+            t = (t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+                 .replace("&apos;", "'").replace("&amp;", "&")).strip()
+            if t:
+                out.append(t)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def toast_logo(payload) -> str:
+    """toast 里 placement=appLogoOverride 的图标路径（本地文件），没有返回空串。"""
+    try:
+        s = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) else str(payload or "")
+        m = _LOGO_RE.search(s)
+        if not m:
+            return ""
+        p = m.group(1).replace("&amp;", "&").strip()
+        return p if os.path.exists(p) else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def split_phone_title(title: str) -> tuple[str, str]:
+    """「手机移动爱家 | 健康小问题…」 -> ("移动爱家", "健康小问题…")。"""
+    t = (title or "").strip()
+    if t.startswith("手机") and "|" in t:
+        left, _, right = t.partition("|")
+        return left[2:].strip(), right.strip()
+    return "", t
+
+
+def send_win_n():
+    """Win+N：打开 Windows 通知中心（看手机通知的完整列表）。"""
+    try:
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        KEYUP = 0x0002
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class INPUT(ctypes.Structure):
+            class _U(ctypes.Union):
+                _fields_ = [("ki", KEYBDINPUT)]
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+        def key(vk, up=False):
+            i = INPUT()
+            i.type = 1
+            i.ki = KEYBDINPUT(vk, 0, KEYUP if up else 0, 0, 0)
+            u.SendInput(1, ctypes.byref(i), ctypes.sizeof(INPUT))
+
+        key(0x5B)          # LWIN down
+        key(0x4E)          # N down
+        key(0x4E, True)
+        key(0x5B, True)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def toast_first_text(payload) -> str:
@@ -194,7 +267,16 @@ class NotifyService(QtCore.QObject):
             self.counts[kind] = 0
             self.counts_changed.emit(dict(self.counts))
 
+    def clear_history(self):
+        """清空消息列表（配合"全部已读"用）。"""
+        if self.history:
+            self.history.clear()
+
     def open(self, kind: str):
+        if kind == "phone":
+            send_win_n()          # 手机通知没有本机窗口，直接开系统通知中心
+            self.clear(kind)
+            return
         path = cfg.get(f"notify.open.{kind}") or next(
             (exe for exe, m in (cfg.get("notify.flash_processes") or {}).items() if m.get("kind") == kind), "")
         if path:
@@ -303,6 +385,18 @@ class NotifyService(QtCore.QObject):
                     s = toast_first_text(payload)
                     if s:
                         d["sender"] = s
+                elif kind == "phone":
+                    texts = toast_texts(payload)
+                    app, head = split_phone_title(texts[0] if texts else "")
+                    body = texts[1] if len(texts) > 1 else ""
+                    d["name"] = app or "手机"
+                    d["sender"] = app
+                    d["title"] = head[:80]
+                    logo = toast_logo(payload)       # 手机 App 自己的图标，列表里直接显示
+                    if logo:
+                        d["icon"] = logo
+                    if cfg.get("notify.phone_preview", True):
+                        d["text"] = body[:200]
                 self._emit(d)
             except Exception:  # noqa: BLE001
                 continue

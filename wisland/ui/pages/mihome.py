@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ..milogo import LogoWidget
 from ..theme import G, W, icon_font, theme
 from ..widgets import Card, IconButton, Label, ScrollArea, Segmented, Slider, hbox, painter, vbox
 from .base import Page
@@ -346,14 +347,15 @@ class DeviceCard(Card):
 
 
 class MiHomePage(Page):
-    key, glyph, title, height = "mi", G.APPS, "米家", 430
+    key, glyph, title, height = "mi", "mi:logo", "米家", 430
 
     def __init__(self, ctx):
         super().__init__(ctx)
         self.count = Label("", 11.5, level=2, num=True)
         self.refresh_btn = IconButton(G.REFRESH, 26, 11, "刷新")
         self.refresh_btn.clicked.connect(lambda: ctx.mihome.refresh())
-        head = hbox(Label("米家", 15, W.DemiBold), None, self.count, self.refresh_btn, spacing=8, margins=(2, 0, 2, 0))
+        head = hbox(LogoWidget(17), Label("米家", 15, W.DemiBold), None, self.count, self.refresh_btn,
+                    spacing=8, margins=(2, 0, 2, 0))
         self.scroll = ScrollArea()
         self.list = CardList(self.scroll.inner)
         self.dragging: DeviceCard | None = None

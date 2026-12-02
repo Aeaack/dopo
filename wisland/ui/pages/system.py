@@ -12,6 +12,7 @@ from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollAre
                        Themed, Tile, fmt_bytes, hbox, painter, vbox)
 from .base import Page
 from .mihome import HOLD_MS, HideBadge
+from ...services.display_hdr import hdr_state as _hdr_state, set_hdr as _set_hdr
 
 Qt = QtCore.Qt
 MODES = [("rule", "规则"), ("global", "全局"), ("direct", "直连")]
@@ -120,15 +121,17 @@ class ControlsPage(Page):
         self.bt = Tile(G.BT, "蓝牙")
         self.proxy = Tile(G.GLOBE, "系统代理")
         self.tun = Tile(G.BOLT, "TUN 模式")
+        self.hdr = Tile("\uE7F4", "HDR")
         self._radio = {}
         self._clash = {}
         self.wifi.clicked.connect(lambda: self._toggle("wifi"))
         self.bt.clicked.connect(lambda: self._toggle("bt"))
         self.proxy.clicked.connect(lambda: ctx.clash.set_sysproxy(not self._clash.get("sysproxy")))
         self.tun.clicked.connect(lambda: ctx.clash.set_tun(not self._clash.get("tun")))
+        self.hdr.clicked.connect(self._toggle_hdr)
         self._grid = QtWidgets.QGridLayout()
         self._grid.setSpacing(8)
-        for i, t in enumerate((self.wifi, self.bt, self.proxy, self.tun)):
+        for i, t in enumerate((self.wifi, self.bt, self.proxy, self.tun, self.hdr)):
             self._grid.addWidget(t, i // 2, i % 2)
 
         # 米家设备磁贴：按服务里的设备列表（已过滤被隐藏的）生成，顺序与米家页一致
@@ -149,7 +152,23 @@ class ControlsPage(Page):
         openv.clicked.connect(lambda: ctx.clash.open_app())
         self.card.setLayout(vbox(hbox(self.clash_state, None, self.speed, openv, spacing=6),
                                  hbox(self.mode, None, self.node, spacing=8), spacing=6, margins=(14, 10, 10, 10)))
-        left = vbox(self.vol, self.bri, self.card, None, spacing=8)
+        # 系统信息卡片：CPU / 内存 / GPU（温度、风扇、显存）
+        self.sys_card = Card(radius=18)
+        self.sys_head = Label("系统", 13, W.DemiBold)
+        self.sys_cpu = Label("", 11.5, level=2, num=True)
+        self.sys_mem = Label("—", 11.5, level=2, num=True)
+        self.sys_gpu = Label("—", 11.5, level=2, num=True)
+        self.sys_vram = Label("—", 11.5, level=2, num=True)
+        self.sys_fans = Label("", 11, level=3)
+        self.sys_fans.hide()
+        # 标题单独一行；内存配 CPU、显存配 GPU，同类的放一起
+        self.sys_card.setLayout(vbox(
+            hbox(self.sys_head, None, spacing=6),
+            hbox(self.sys_mem, None, self.sys_cpu, spacing=8),
+            hbox(self.sys_vram, None, self.sys_gpu, spacing=8),
+            self.sys_fans,
+            spacing=5, margins=(14, 10, 14, 10)))
+        left = vbox(self.vol, self.bri, self.card, self.sys_card, None, spacing=8)
         for w in (self.card, self.proxy, self.tun):
             w.hide()
         gw = QtWidgets.QWidget()
@@ -170,10 +189,10 @@ class ControlsPage(Page):
             tile = MiTile(GLYPH_BY_KIND.get(dev.kind, G.BOLT), dev.name, self, dev.ip, i)
             tile.clicked.connect(lambda _=False, i=i: self.ctx.mihome.toggle(i))
             tile.adjust.connect(lambda d, i=i: self._mi_wheel(i, d))
-            self._grid.addWidget(tile, 2 + i // 2, i % 2)
+            self._grid.addWidget(tile, 3 + i // 2, i % 2)
             self.mi_tiles.append(tile)
         rows = (len(self.mi_tiles) + 1) // 2
-        self.set_height(180 + (60 * rows if rows else 0))
+        self.set_height(286 + (60 * rows if rows else 0))
         if self.ctx.mihome.state:
             self.set_mihome({"devices": self.ctx.mihome.state})
 
@@ -188,6 +207,50 @@ class ControlsPage(Page):
     def hide_device(self, ip: str):
         self.exit_edit()
         self.ctx.mihome.hide(ip, "tile")
+
+    def _toggle_hdr(self):
+        state = _hdr_state()
+        if not any(v["supported"] for v in state.values()):
+            import os
+            os.startfile("ms-settings:display")  # noqa: S606
+            if self.island:
+                self.island.collapse()
+            return
+        want = not any(v["enabled"] for v in state.values())
+        _set_hdr(want)
+        QtCore.QTimer.singleShot(900, self._sync_hdr)     # 系统切换有延迟，稍后再读一次
+
+    def _sync_hdr(self):
+        state = _hdr_state()
+        sup = any(v["supported"] for v in state.values())
+        on = any(v["enabled"] for v in state.values())
+        self.hdr.set_state(on, "已开启" if on else ("已关闭" if sup else "不支持"), sup)
+        self.hdr.setVisible(True)
+
+    def set_sys(self, d: dict):
+        cpu, mem_pct = d.get("cpu"), d.get("mem_pct")
+        self.sys_cpu.setText(f"CPU {cpu}%" if cpu is not None else "")
+        if d.get("mem_used") is not None:
+            self.sys_mem.setText(f"内存 {d['mem_used']:.1f} / {d['mem_total']:.0f} GB")
+        g = d.get("gpu") or {}
+        if g:
+            bits = [f"{g['temp']}°C"] if g.get("temp") is not None else []
+            if g.get("fan") is not None:
+                bits.append(f"风扇 {g['fan']}%")
+            self.sys_gpu.setText("GPU " + " · ".join(bits))
+            if g.get("vram_total"):
+                self.sys_vram.setText(f"显存 {g['vram_used'] / 1024:.1f} / {g['vram_total'] / 1024:.0f} GB"
+                                      + (f" · 占用 {g['util']}%" if g.get("util") is not None else ""))
+        else:
+            self.sys_gpu.setText("GPU 不可用")
+        fans = d.get("fans") or []
+        if fans:
+            self.sys_fans.setText(" · ".join(f"{f['name']} {f['rpm']}RPM" for f in fans[:3]))
+            self.sys_fans.show()
+        else:
+            self.sys_fans.hide()
+        if self.active:                 # 面板没打开时不必每 2 秒查一次显示配置
+            self._sync_hdr()
 
     def _toggle(self, kind: str):
         """可用就切换开关；检测不到（台式机没蓝牙 / 驱动不支持）时打开对应的系统设置页。"""

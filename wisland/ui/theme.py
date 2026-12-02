@@ -14,6 +14,7 @@ class G:
     HOME = "\uE80F"
     MESSAGE = "\uE8BD"
     MAIL = "\uE715"
+    PHONE = "\uE8EA"
     STOCK = "\uEAFC"
     SUN = "\uE706"
     CLOUD = "\uE753"
@@ -266,6 +267,7 @@ KIND_COLORS = {
     "qq": QtGui.QColor("#12b7f5"),
     "wechat": QtGui.QColor("#07c160"),
     "mail": QtGui.QColor("#ff9f0a"),
+    "phone": QtGui.QColor("#2f6bff"),
     "stock": QtGui.QColor("#ff5a52"),
     "other": QtGui.QColor("#8e8e93"),
 }

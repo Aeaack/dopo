@@ -328,6 +328,10 @@ class Island(QtWidgets.QWidget):
         default = cfg.get("island.last_tab") or cfg.get("island.default_tab", "home")
         self._page_key = default if default in self.nav.keys() else self.nav.keys()[0]
         self._collapsed_at = 0.0        # 上次收起的时刻
+        self._rclick_t = 0.0            # 上一次右键的时刻（判断双击）
+        self._stuck_since = 0.0         # 卡在拖动 / 吸附状态的起始时刻
+        self._rmenu = QtCore.QTimer(self, singleShot=True, interval=260)
+        self._rmenu.timeout.connect(self._fire_rmenu)
         self.nav.set_current(self._page_key)
         self.stack.setCurrentWidget(self.page_by_key[self._page_key])
 
@@ -537,8 +541,11 @@ class Island(QtWidgets.QWidget):
         return
 
     # ================================================================ 拖动
+    def position_locked(self) -> bool:
+        return bool(cfg.get("island.lock_position", False))
+
     def begin_drag(self, gpos: QtCore.QPoint | None = None):
-        if self.mode == "drag" or self.passthrough():
+        if self.mode == "drag" or self.passthrough() or self.position_locked():
             return
         gpos = QtCore.QPointF(gpos or QtGui.QCursor.pos())
         c = self.body.center() + QtCore.QPointF(self._win_origin)
@@ -1159,6 +1166,18 @@ class Island(QtWidgets.QWidget):
         if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
             self._prev_fg = None
             self.release_focus()
+        if self.mode in ("drag", "snap"):
+            # 拖动松手丢事件时会永远停在 drag/snap：没有按键按下太久就自动复位
+            if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+                limit = 1.0 if self.mode == "drag" else 4.0
+                if not self._stuck_since:
+                    self._stuck_since = time.monotonic()
+                elif time.monotonic() - self._stuck_since > limit:
+                    print(f"[island] 状态卡在 {self.mode}，自动复位")
+                    self.recover_state()
+                    return
+            else:
+                self._stuck_since = 0.0
         if self._fs_hidden or self.mode != "anchored":
             self._hover_since = self._out_since = None
             return
@@ -1224,14 +1243,41 @@ class Island(QtWidgets.QWidget):
         if e.button() == Qt.MouseButton.LeftButton:
             self._press = e.position()
         elif e.button() == Qt.MouseButton.RightButton:
-            self.menu_requested.emit(e.globalPosition().toPoint())
+            now = time.monotonic()
+            if now - self._rclick_t <= 0.45:
+                self._rclick_t = 0.0
+                self._rmenu.stop()
+                self.recover_state()        # 双击右键：不管卡在什么状态都复位
+                return
+            self._rclick_t = now
+            self._rmenu.start()
 
     def mouseMoveEvent(self, e):
         # 按住并移动即开始拖动（不需要长按）；固定时不允许拖动
         if self._press is not None and (e.position() - self._press).manhattanLength() > 4:
+            if self.position_locked() or self.passthrough():
+                return                      # 固定位置：拖动无效，但别吞掉这次点击
             self.lp_timer.stop()
             self._press = None
             self.begin_drag(QtGui.QCursor.pos())
+
+    def _fire_rmenu(self):
+        self.menu_requested.emit(QtGui.QCursor.pos())
+
+    def recover_state(self):
+        """把卡死的状态掰回来：拖动没结束（mode 停在 drag/snap）、锁没释放、该收起没收起。"""
+        QtWidgets.QApplication.restoreOverrideCursor()
+        self.locks.clear()
+        if self.mode != "anchored":
+            self.mode = "anchored"
+            for sp in (self.along, self.gap):
+                sp.snap(sp.target)
+            self._place_nav()
+        self._stuck_since = 0.0
+        if not self.pinned() and self.expanded:
+            self.collapse()
+        self._apply_passthrough()          # 让窗口样式和当前设置一致
+        self._kick()
 
     def _on_play_button(self, local: QtCore.QPointF) -> bool:
         r = self.compact.play_rect
@@ -1256,6 +1302,11 @@ class Island(QtWidgets.QWidget):
             QtCore.QTimer.singleShot(600, lambda: self.locks.discard("pin"))
 
     def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MouseButton.RightButton:
+            self._rmenu.stop()
+            self._rclick_t = 0.0
+            self.recover_state()
+            return
         if e.button() == Qt.MouseButton.LeftButton and self._on_play_button(e.position()):
             self.play_pause_requested.emit()       # 快速连点播放键：当作第二次点击，不切换长关
             return
@@ -1445,6 +1496,9 @@ class Island(QtWidgets.QWidget):
         except Exception:  # noqa: BLE001
             pass
         return False, 0
+
+    def is_fs_hidden(self) -> bool:
+        return self._fs_hidden
 
     def set_fullscreen_hidden(self, hidden: bool):
         if hidden == self._fs_hidden:

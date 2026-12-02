@@ -117,15 +117,30 @@ def main():
     app.setApplicationName("wisland")
     bg.init()
 
-    lock = QtCore.QLockFile(str(DATA_DIR / "wisland.lock"))
-    lock.setStaleLockTime(0)
+    # 锁文件必须放在可写目录：装在 Program Files 时 data/ 对普通用户只读，
+    # 在那里建锁会 PermissionError，开机会直接退出（表现为「不能开机自启」）。
+    lock_dir = os.path.join(os.environ.get("LOCALAPPDATA") or str(DATA_DIR), "Wisland")
+    try:
+        os.makedirs(lock_dir, exist_ok=True)
+        probe = os.path.join(lock_dir, ".w")
+        with open(probe, "w") as f:
+            f.write("1")
+        os.remove(probe)
+    except OSError:
+        lock_dir = str(DATA_DIR)
+    lock = QtCore.QLockFile(os.path.join(lock_dir, "wisland.lock"))
+    lock.setStaleLockTime(30_000)          # 崩溃 / 断电留下的锁 30 秒后可接管，不会永久挡住启动
     if not lock.tryLock(100):
-        print("wisland 已在运行")
-        return 0
+        if lock.error() == QtCore.QLockFile.LockError.PermissionError:
+            print("锁目录不可写，跳过单实例检查继续启动")   # 宁可双开也不能起不来
+        else:
+            print("wisland 已在运行")
+            return 0
     fix_autostart()
 
     from .services.audio import AudioService, BrightnessService
     from .services.clash import ClashService
+    from .services.sysmon import SysMonService
     from .services.clipboard import ClipboardService
     from .services.mailcheck import MailCheckService
     from .services.mihome import MiHomeService
@@ -155,6 +170,7 @@ def main():
     ctx.notify = NotifyService()
     ctx.weather = WeatherService()
     ctx.clash = ClashService()
+    ctx.sysmon = SysMonService()
     ctx.mihome = MiHomeService()
     ctx.translate = TranslateService()
     ctx.lyrics = LyricsService()
@@ -281,8 +297,23 @@ def main():
     # ---------------- 消息提醒 ----------------
     def on_notified(n):
         kind = n.get("kind", "other")
-        glyph = {"mail": G.MAIL, "qq": G.CHAT, "wechat": G.MESSAGE}.get(kind, G.BELL)
-        sub = "新邮件" if kind == "mail" else (n.get("sender") or "新消息")
+        glyph = {"mail": G.MAIL, "qq": G.CHAT, "wechat": G.MESSAGE, "phone": G.PHONE}.get(kind, G.BELL)
+        if kind == "mail":
+            sub = "新邮件"
+        elif kind == "phone":
+            # 手机通知的 title 常常就是应用名（"QQ"），那样跟左边标题重复；
+            # 有正文就显示正文，没有才退回标题
+            name = (n.get("name") or "").strip()
+            title = (n.get("title") or "").strip()
+            body = (n.get("text") or "").strip()
+            if body:
+                sub = body
+            elif title and title.casefold() != name.casefold():
+                sub = title
+            else:
+                sub = "新通知"
+        else:
+            sub = n.get("sender") or "新消息"
         compact.pet.react("surprise")
         P["home"].pet.face.react("surprise")
         island.activity({"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
@@ -305,6 +336,7 @@ def main():
     # ---------------- 米家 ----------------
     ctx.mihome.updated.connect(P["mi"].set_data)
     ctx.mihome.updated.connect(P["ctl"].set_mihome)
+    ctx.sysmon.updated.connect(P["ctl"].set_sys)
 
     def on_mi_layout():
         P["mi"].rebuild()          # 设备增删 / 排序后重建卡片
@@ -388,6 +420,15 @@ def main():
         ctx.weather.refresh()
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
+    def toggle_fs_show():
+        """切换「全屏游戏时也显示」：现在隐藏中 -> 打开常显。"""
+        turn_on = bool(cfg.get("island.hide_fullscreen", True))
+        cfg.set("island.hide_fullscreen", not turn_on)
+        if turn_on:
+            island.set_fullscreen_hidden(False)
+            island.raise_()
+        check_fullscreen()
+
     def build_menu(menu: QtWidgets.QMenu):
         pm = menu.addMenu("显示页面")
         for page in pages:
@@ -418,6 +459,11 @@ def main():
         a.setCheckable(True)
         a.setChecked(island.edge_strip)
         a.triggered.connect(island.set_edge_strip)
+        a = menu.addAction(("✓  " if not cfg.get("island.hide_fullscreen", True) else "    ") + "全屏游戏时也显示")
+        a.setToolTip("关掉的话，检测到前台全屏（游戏 / 全屏视频）会自动隐藏灵动岛")
+        a.triggered.connect(toggle_fs_show)
+        a = menu.addAction(("✓  " if island.position_locked() else "    ") + "固定位置（不可拖动）")
+        a.triggered.connect(lambda: cfg.set("island.lock_position", not island.position_locked()))
         a = menu.addAction(("✓  " if island.passthrough() else "    ") + "可穿透")
         a.triggered.connect(lambda: island.set_passthrough(not island.passthrough()))
         a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")
@@ -531,20 +577,32 @@ def main():
         QtCore.QTimer(app, interval=cyc * 1000, timeout=auto_cycle).start()
 
     # ---------------- 全屏时隐藏 ----------------
+    fs_above = [False]
+
     def check_fullscreen():
-        if not cfg.get("island.hide_fullscreen", True):
-            island.set_fullscreen_hidden(False)
-            return
         try:
-            island.set_fullscreen_hidden(ctx.windows.foreground_is_fullscreen(int(island.winId())))
+            fs = ctx.windows.foreground_is_fullscreen(int(island.winId()))
         except Exception:  # noqa: BLE001
-            pass
+            fs = False
+        if not cfg.get("island.hide_fullscreen", True):
+            # 「全屏游戏时也显示」：保持可见；无边框全屏游戏会抢 z 序，进全屏时再抬一次
+            if island.is_fs_hidden():
+                island.set_fullscreen_hidden(False)
+            if fs and not fs_above[0]:
+                fs_above[0] = True
+                island.raise_()
+            elif not fs:
+                fs_above[0] = False
+            return
+        fs_above[0] = False
+        island.set_fullscreen_hidden(fs)
     fs_timer = QtCore.QTimer(app, interval=1000, timeout=check_fullscreen)
 
     # ---------------- 启动 ----------------
     island.show()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
-              ctx.weather, ctx.clash, ctx.mihome, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
+              ctx.weather, ctx.clash, ctx.mihome, ctx.sysmon, ctx.translate, ctx.clipboard, ctx.mailcheck,
+              ctx.learn):
         try:
             if hasattr(s, "start"):
                 s.start()
@@ -555,7 +613,8 @@ def main():
     def shutdown():
         ctx.live.stop(wait=True)
         for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.notify,
-                  ctx.weather, ctx.clash, ctx.mihome, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
+                  ctx.weather, ctx.clash, ctx.mihome, ctx.sysmon, ctx.translate, ctx.clipboard, ctx.mailcheck,
+              ctx.learn):
             try:
                 s.stop()
             except Exception:  # noqa: BLE001

@@ -13,6 +13,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .anim import Spring, clamp
+from .milogo import paint_milogo
 from .theme import W, icon_font, theme, ui_font
 from .widgets import IconButton, painter
 
@@ -215,9 +216,17 @@ class NavBar(QtWidgets.QWidget):
                 p.setBrush(c)
                 p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
             a = 1.0 if active else 0.55 + 0.4 * self.hover[i].x
-            p.setFont(icon_font(15))
-            p.setPen(theme.pill_text() if active else theme.text(a))
-            p.drawText(QtCore.QRectF(r.x(), r.y(), ICON_W, r.height()), Qt.AlignmentFlag.AlignCenter, glyph)
+            if glyph.startswith("mi:"):
+                # 米家用官方标志（描边路径），跟字体图标视觉大小对齐
+                cell = QtCore.QRectF(r.x(), r.y(), ICON_W, r.height())      # 图标格（不是整个药丸）
+                side = 15.0
+                paint_milogo(p, QtCore.QRectF(cell.center().x() - side / 2, cell.center().y() - side / 2,
+                                              side, side),
+                             theme.pill_text() if active else theme.text(a))
+            else:
+                p.setFont(icon_font(15))
+                p.setPen(theme.pill_text() if active else theme.text(a))
+                p.drawText(QtCore.QRectF(r.x(), r.y(), ICON_W, r.height()), Qt.AlignmentFlag.AlignCenter, glyph)
             # 文字：随宽度展开渐显，裁剪在本项矩形内
             extra = self.full_w[i] - ICON_W
             prog = clamp((r.width() - ICON_W) / extra, 0, 1) if extra > 0 else 0

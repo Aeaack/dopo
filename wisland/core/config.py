@@ -18,12 +18,13 @@ DATA_DIR.mkdir(exist_ok=True)
 DEFAULTS: dict = {
     "island": {
         "edge": "top",              # top / bottom / left / right
+        "lock_position": False,     # 固定位置：锁定后不能拖动（菜单里切换）
         "pos": 0.5,                 # 沿边位置 0..1
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
         "theme": "auto",            # auto / light / dark
-        "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏灵动岛
+        "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏；False = 全屏也显示（菜单可切）
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,
         "exclude_from_capture": False,  # False = 灵动岛出现在截图 / 录屏里（取背景时只临时排除自己）
@@ -55,6 +56,8 @@ DEFAULTS: dict = {
             "QQ": {"name": "QQ", "kind": "qq"},
             "ThunderbirdToast": {"name": "邮件", "kind": "mail"},
             "Weixin": {"name": "微信", "kind": "wechat"},
+            # 手机投屏工具（OPPO 互联 / 小米互联等）转发过来的手机通知
+            "com.oplus.devicespace": {"name": "手机", "kind": "phone"},
         },
         # 任务栏闪烁（FlashWindow）的进程 -> 显示名 / 类型
         "flash_processes": {
@@ -63,6 +66,7 @@ DEFAULTS: dict = {
             "qq.exe": {"name": "QQ", "kind": "qq"},
             "thunderbird.exe": {"name": "邮件", "kind": "mail"},
         },
+        "phone_preview": True,   # 手机通知是否保留正文（False = 只留应用名和标题）
         "open": {
             "qq": "",          # 例：C:/Program Files/Tencent/QQNT/QQ.exe
             "wechat": "",      # 例：C:/Program Files/Tencent/Weixin/Weixin.exe
