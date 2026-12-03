@@ -11,11 +11,13 @@ import time
 from PySide6 import QtCore, QtGui
 
 from .anim import clamp, ease_out
+from .skins import endfield
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from .widgets import rounded_pixmap
 
 Qt = QtCore.Qt
 H_IDLE = 34
+_ACT_FM = None      # 提示标题/副标题的字形度量缓存（每帧都要用，别反复建 QFont）
 H_MEDIA = 36
 H_ACT = 40
 H_SUB = 60          # 实时字幕：上日语、下中文两行
@@ -276,6 +278,13 @@ class PetFace:
             p.drawPath(path)
 
 
+def _act_fm():
+    global _ACT_FM
+    if _ACT_FM is None:
+        _ACT_FM = (QtGui.QFontMetrics(ui_font(13, W.DemiBold)), QtGui.QFontMetrics(ui_font(12)))
+    return _ACT_FM
+
+
 class CompactView:
     def __init__(self):
         self.media: dict = {}
@@ -404,17 +413,38 @@ class CompactView:
         return self.mode() in ("media", "activity", "pet", "subtitle") or time.monotonic() - self._view_t < 1.4
 
     # --- 尺寸 ---
+    def _act_age(self) -> float:
+        """当前提示已经出现了多久（秒）。"""
+        if not self.activity:
+            return 99.0
+        return max(0.0, time.monotonic() - float(self.activity.get("start", 0)))
+
+    def anim_shape(self) -> bool:
+        """终末地提示动画正在改变高度：这段时间尺寸由曲线直接驱动，别再套弹簧。"""
+        if not endfield.enabled() or not self.activity or self.mode() != "activity":
+            return False
+        if endfield.H_TALL - endfield.H_COMPACT <= 0.001:
+            return False                     # 不撑高就不需要接管尺寸，宽度变化仍走弹簧
+        return self._act_age() < endfield.T_BACK + 0.15
+
+    def endfield_k(self) -> float:
+        """0 = 圆胶囊，1 = 撑高后的方角；给岛体算圆角用。"""
+        if not endfield.enabled() or self.mode() != "activity":
+            return 0.0
+        return endfield.roundness(self._act_age())
+
     def size_hint(self) -> tuple[float, float]:
         m = self.mode()
         nb = sum(1 for v in self.badges.values() if v)
         if m == "activity":
             a = self.activity
             t = a.get("type")
+            h = endfield.height(self._act_age()) if endfield.enabled() else H_ACT
             if t in ("volume", "brightness"):
-                return 280, H_ACT
-            fm = QtGui.QFontMetrics(ui_font(13, W.DemiBold))
-            w = 70 + fm.horizontalAdvance(a.get("title", "")) + QtGui.QFontMetrics(ui_font(12)).horizontalAdvance(a.get("sub", ""))
-            return clamp(w + 24, 220, 460), H_ACT
+                return 280, h
+            fm, fm2 = _act_fm()
+            w = 70 + fm.horizontalAdvance(a.get("title", "")) + fm2.horizontalAdvance(a.get("sub", ""))
+            return clamp(w + 24, 220, 460), h
         if m == "subtitle":
             return W_TEXT + nb * 12, H_SUB                        # 固定宽度：说话时不会一直伸缩
         if m == "media":
@@ -659,20 +689,114 @@ class CompactView:
 
     def _paint_activity(self, p, r, a):
         act = self.activity or {}
+        if endfield.enabled():
+            # 终末地模式下统一用徽章黄绿 + 深炭图标，不再跟各应用的品牌色
+            act = dict(act)
+            act["color"] = endfield.ACCENT
+            act["glyph_fg"] = endfield.BADGE_DARK
+            self._paint_ripples(p, r, a, act)
+        # 撑高阶段换成「图标 + 标题/副标题两行」的展开态排版，和单行版交叉淡入
+        k = 0.0
+        if endfield.enabled() and act.get("type") not in ("volume", "brightness"):
+            k = endfield.roundness(self._act_age())
+        if k < 0.99:
+            p.save()
+            p.setOpacity(max(0.0, min(1.0, 1.0 - k)))
+            self._paint_activity_inline(p, r, a, act)
+            p.restore()
+        if k > 0.01:
+            p.save()
+            p.setOpacity(max(0.0, min(1.0, k)))
+            self._paint_activity_stacked(p, r, a, act)
+            p.restore()
+
+    def _paint_ripples(self, p, r, a, act):
+        """终末地式的三圈波纹：从左侧图标圆向外扩散，颜色跟随提示色。"""
+        rings = endfield.ripples(self._act_age())
+        if not rings:
+            return
+        cy = r.center().y()
+        cx = r.x() + 9 + 13          # 图标圆心（与图标圆对齐）
+        col = act.get("color")
+        base = QtGui.QColor(col) if col is not None else QtGui.QColor(255, 255, 255)
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for d, av in rings:
+            c = QtGui.QColor(base)
+            c.setAlphaF(max(0.0, min(1.0, av * a)))
+            p.setPen(QtGui.QPen(c, 1.6))
+            p.drawEllipse(QtCore.QPointF(cx, cy), d / 2, d / 2)
+        p.restore()
+
+    def _paint_activity_stacked(self, p, r, a, act=None):
+        """展开态：图标放大到 34，标题 15 半粗在上、副标题 12 在下。"""
+        act = act if act is not None else (self.activity or {})
+        cy = r.center().y()
+        col = act.get("color")
+        d = 34
+        cr = QtCore.QRectF(r.x() + 14, cy - d / 2, d, d)
+        if col is not None:
+            c = QtGui.QColor(col)
+            c.setAlphaF(a)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(cr)
+            fg = act.get("glyph_fg")
+            p.setPen(QtGui.QColor(fg) if fg else QtGui.QColor(255, 255, 255, round(255 * a)))
+        else:
+            p.setPen(theme.text(a))
+        img = act.get("icon")
+        if isinstance(img, QtGui.QPixmap):
+            p.drawPixmap(cr.toRect(), img)
+        else:
+            p.setFont(icon_font(16))
+            p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
+
+        tx = cr.right() + 14
+        tw = r.right() - 20 - tx
+        title = act.get("title", "")
+        sub = act.get("sub", "")
+        p.setFont(ui_font(15, W.DemiBold))
+        fm = QtGui.QFontMetrics(p.font())
+        if sub:
+            p.setPen(theme.text(a))
+            p.drawText(QtCore.QRectF(tx, cy - 22, tw, 21),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       fm.elidedText(title, Qt.TextElideMode.ElideRight, int(tw)))
+            p.setFont(ui_font(12))
+            fm2 = QtGui.QFontMetrics(p.font())
+            p.setPen(theme.text2(a))
+            p.drawText(QtCore.QRectF(tx, cy + 2, tw, 17),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       fm2.elidedText(sub, Qt.TextElideMode.ElideRight, int(tw)))
+        else:
+            p.setPen(theme.text(a))
+            p.drawText(QtCore.QRectF(tx, cy - 11, tw, 22), Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(title, Qt.TextElideMode.ElideRight, int(tw)))
+
+    def _paint_activity_inline(self, p, r, a, act=None):
+        act = act if act is not None else (self.activity or {})
         cy = r.center().y()
         t = act.get("type")
         enter = ease_out((time.monotonic() - act.get("start", 0)) / 0.35)
         color = act.get("color")
-        # 左侧图标圆
+        # 左侧图标圆（终末地模式下带一次弹出缩放）
         d = 26
+        pop = endfield.icon_pop(self._act_age()) if endfield.enabled() else 1.0
         cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
+        if pop != 1.0:
+            p.save()
+            p.translate(cr.center())
+            p.scale(pop, pop)
+            p.translate(-cr.center())
         if color is not None:
             c = QtGui.QColor(color)
             c.setAlphaF(a)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(c)
             p.drawEllipse(cr)
-            p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+            fg = act.get("glyph_fg")
+            p.setPen(QtGui.QColor(fg) if fg else QtGui.QColor(255, 255, 255, round(255 * a)))
         else:
             p.setPen(theme.text(a))
         img = act.get("icon")
@@ -683,6 +807,8 @@ class CompactView:
         else:
             p.setFont(icon_font(13 if color is not None else 16))
             p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
+        if pop != 1.0:
+            p.restore()
         x = cr.right() + 10
         if t in ("volume", "brightness"):
             v = clamp(act.get("value", 0.0), 0, 1)

@@ -62,8 +62,10 @@ class LiveService(QtCore.QObject):
         run_bg(lambda: __import__("wisland.live.pipeline"))
 
     def available(self) -> tuple[bool, str]:
-        from .paths import MODELS
-        if not (MODELS / "parakeet-ja-0.6b-int8").exists() or not (MODELS / "silero_vad.onnx").exists():
+        """模型是不是真的齐全（按文件大小校验）。只判目录存在的话，下载失败留下的
+        空目录会被当成已装好，点「开始聆听」就一直报错、也不会再去下载。"""
+        from .download import missing
+        if missing():
             return False, "缺少识别模型（约 630MB）"
         return True, ""
 

@@ -158,7 +158,7 @@ def main():
     from .ui.pages.tools import ClipboardPage, TranslatePage
     from .ui.pages.usage import UsagePage
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
-    from .ui.widgets import glyph_pixmap
+    from .ui.widgets import asset_pixmap, glyph_pixmap
 
     theme.set_mode(cfg.get("island.theme", "auto"))
     ctx = SimpleNamespace()
@@ -172,6 +172,8 @@ def main():
     ctx.clash = ClashService()
     ctx.sysmon = SysMonService()
     ctx.mihome = MiHomeService()
+    from .services.peripheral import PeriphService
+    ctx.periph = PeriphService()
     ctx.translate = TranslateService()
     ctx.lyrics = LyricsService()
     ctx.clipboard = ClipboardService()
@@ -333,6 +335,25 @@ def main():
     ctx.mailcheck.new_mail.connect(lambda user, n: ctx.notify._emit(
         {"kind": "mail", "name": "邮件", "source": "imap", "time": time.time()}))
 
+    # ---------------- 外设电量（鼠标 / 键盘） ----------------
+    ctx.periph.updated.connect(P["home"].set_periph)
+
+    def on_low_battery(dev):
+        """电量掉到阈值以下：像收到通知一样在迷你岛上提示一次。"""
+        label = dev.get("label") or "设备"
+        px = asset_pixmap("kbd_glyph.png" if dev.get("kind") == "kbd" else "mouse_glyph.png",
+                          22, QtGui.QColor(255, 255, 255))
+        island.activity({
+            "icon": px,
+            "color": "#FF3B30" if int(dev.get("percent", 0)) < 10 else "#FF9F0A",
+            "title": f"{label}电量过低",
+            "sub": f"{dev.get('percent')}%，请及时充电",
+        }, 6.0)
+        if P["msg"].active:
+            P["msg"].refresh()
+
+    ctx.periph.low_battery.connect(on_low_battery)
+
     # ---------------- 米家 ----------------
     ctx.mihome.updated.connect(P["mi"].set_data)
     ctx.mihome.updated.connect(P["ctl"].set_mihome)
@@ -451,6 +472,12 @@ def main():
         for mode, label in THEME_NAMES:
             a = tm.addAction(("✓  " if cfg.get("island.theme") == mode else "    ") + label)
             a.triggered.connect(lambda _=False, m=mode: (cfg.set("island.theme", m), theme.set_mode(m)))
+        am = menu.addMenu("提示动画")
+        from .ui.skins import endfield as _endfield
+        for key, label in _endfield.STYLES:
+            a = am.addAction(("✓  " if _endfield.style() == key else "    ") + label)
+            a.triggered.connect(lambda _=False, k=key: (cfg.set("island.anim_style", k),
+                                                        ctx.island.activity({"glyph": G.CHECK, "title": f"提示动画：{label}"}, 1.6)))
         em = menu.addMenu("展开方式")
         for mode, label in (("hover", "悬停展开"), ("always", "常驻展开"), ("never", "长关")):
             a = em.addAction(("✓  " if island.expand_mode() == mode else "    ") + label)
@@ -602,7 +629,7 @@ def main():
     island.show()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
               ctx.weather, ctx.clash, ctx.mihome, ctx.sysmon, ctx.translate, ctx.clipboard, ctx.mailcheck,
-              ctx.learn):
+              ctx.learn, ctx.periph):
         try:
             if hasattr(s, "start"):
                 s.start()
@@ -614,7 +641,7 @@ def main():
         ctx.live.stop(wait=True)
         for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.notify,
                   ctx.weather, ctx.clash, ctx.mihome, ctx.sysmon, ctx.translate, ctx.clipboard, ctx.mailcheck,
-              ctx.learn):
+              ctx.learn, ctx.periph):
             try:
                 s.stop()
             except Exception:  # noqa: BLE001

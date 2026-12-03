@@ -672,7 +672,13 @@ class Island(QtWidgets.QWidget):
                 self.fy.to(cp.y())
         if not self.expanded:
             cw, ch = self.target_size()
-            if abs(self.sw.target - cw) > 0.5 or abs(self.sh.target - ch) > 0.5:
+            if getattr(self.compact, "anim_shape", None) and self.compact.anim_shape():
+                # 曲线驱动的尺寸：直接贴住，弹簧再插一层滞后就会抖
+                self.sw.snap(cw)
+                self.sh.snap(ch)
+                if self.compact_a.target < 1:
+                    self.compact_a.to(1, 420, 1.0)
+            elif abs(self.sw.target - cw) > 0.5 or abs(self.sh.target - ch) > 0.5:
                 if self.content_a.x < 0.12:
                     self.sw.to(cw, 460, 0.64)
                     self.sh.to(ch, 460, 0.64)
@@ -865,6 +871,10 @@ class Island(QtWidgets.QWidget):
         base_r = min(h / 2, w / 2, 30.0)
         if self.expanded or h > 60:
             base_r = min(30.0, h / 2, w / 2)
+        # 终末地动画撑高时把角收方一点（30 → 18），收回时再变圆
+        k = self.compact.endfield_k() if not self.expanded else 0.0
+        if k > 0.001:
+            base_r = min(base_r, 30.0 - 12.0 * k)
         t_now = time.perf_counter() - self._t0
         fillet = FILLET
         if self.mode == "anchored" and not self.expanded:

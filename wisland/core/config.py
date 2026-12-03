@@ -23,7 +23,8 @@ DEFAULTS: dict = {
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
-        "theme": "auto",            # auto / light / dark
+        "theme": "auto",            # auto / light / dark / rouge / sky / endfield
+        "anim_style": "endfield",   # endfield = 图标弹出+波纹的提示动画 / classic = 原版
         "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏；False = 全屏也显示（菜单可切）
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,
@@ -105,6 +106,13 @@ DEFAULTS: dict = {
         "devices": [],              # 例：{"name":"客厅灯","ip":"192.168.1.23","token":"<32 位>","kind":"light","model":"yeelink.light.color8"}
         # kind: light / plug / ac / fan / sensor；默认 siid/piid 见 services/mihome.py，
         # 型号不同可用 "props": {"power": [2, 1], "brightness": [2, 2]} 覆盖
+    },
+    "peripheral": {
+        # 无线外设（MCHOSE 鼠标 / 键盘）电量：厂商 HID 协议直读，不需要 M HUB
+        "enabled": True,
+        "poll_s": 3600,             # 多久查一次（秒）：开机读一次，之后每小时
+        "idle_s": 60,               # 系统空闲多久才去查（不空闲就每 2 分钟重试，最多推迟 30 分钟）
+        "low_pct": 20,              # 低于等于这个百分比就发一次「电量过低」提示
     },
     "translate": {
         "api_key": "",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -801,6 +802,32 @@ def fmt_bytes(n: float, per_s: bool = False) -> str:
 def fmt_time(sec: float) -> str:
     sec = max(0, int(sec or 0))
     return f"{sec // 60}:{sec % 60:02d}"
+
+
+ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+
+
+def asset_pixmap(name: str, px: int, color: QtGui.QColor | None = None) -> QtGui.QPixmap:
+    """加载 assets 下的白色单色图标（等比缩放到 px），可选按 color 染色。2 倍图。"""
+    path = name if os.path.isabs(name) else os.path.join(ASSET_DIR, name)
+    img = QtGui.QImage(path)
+    if img.isNull():
+        return QtGui.QPixmap()
+    side = px * 2
+    scaled = img.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation)
+    pm = QtGui.QPixmap(side, side)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+    p.drawImage((side - scaled.width()) // 2, (side - scaled.height()) // 2, scaled)
+    if color is not None:
+        # 形状不变，只把颜色换掉
+        p.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceIn)
+        p.fillRect(pm.rect(), color)
+    p.end()
+    pm.setDevicePixelRatio(2)
+    return pm
 
 
 def glyph_pixmap(glyph: str, px: int, color: QtGui.QColor) -> QtGui.QPixmap:

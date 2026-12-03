@@ -11,8 +11,8 @@ from ...core.bg import launch
 from ...core.config import cfg, expand
 from ..anim import Spring, clamp
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
-from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Themed, fmt_time, hbox,
-                       painter, rounded_pixmap, vbox)
+from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Themed, asset_pixmap,
+                       fmt_time, hbox, painter, rounded_pixmap, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -421,6 +421,84 @@ class PetWidget(QtWidgets.QWidget):
         self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0, look, near)
 
 
+class BatteryRings(QtWidgets.QWidget, Themed):
+    """dock 行右侧的无线外设电量环：外圈是电量，中间是设备图标（iOS 风格）。"""
+
+    D = 34                 # 圆环直径
+    RING = 3.2             # 环宽
+    GAP = 8                # 两个环之间的间距
+    ICON_SCALE = 0.7       # 图标相对内圈的缩放
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.items: list[dict] = []
+        self.setFixedHeight(46)
+        self.setFixedWidth(0)
+        self.setMouseTracking(True)
+        self._pix: dict[tuple, QtGui.QPixmap] = {}
+        self._hook_theme()
+
+    # ---------- 数据 ----------
+    def set_data(self, items):
+        keep = [i for i in (items or []) if i.get("percent") is not None]
+        keep.sort(key=lambda i: 0 if i.get("kind") == "mouse" else 1)
+        if keep != self.items:
+            self.items = keep
+            self.setFixedWidth(max(0, len(keep) * self.D + (len(keep) - 1) * self.GAP))
+            tips = []
+            for i in keep:
+                label = i.get("label") or "设备"
+                extra = "充电中" if i.get("charge") == 1 else "放电中"
+                tips.append(f"{label} {i['percent']}%  {extra}  {i.get('name', '')}".strip())
+            self.setToolTip("\n".join(tips))
+            self.update()
+
+    @staticmethod
+    def _color(pct: int) -> QtGui.QColor:
+        if pct >= 60:
+            return QtGui.QColor("#34C759")
+        if pct >= 20:
+            return QtGui.QColor("#FF9F0A")
+        return QtGui.QColor("#FF3B30")
+
+    def _icon(self, kind: str, px: int, color: QtGui.QColor) -> QtGui.QPixmap:
+        key = (kind, px, color.name())
+        if key not in self._pix:
+            name = "mouse_glyph.png" if kind == "mouse" else "kbd_glyph.png"
+            self._pix[key] = asset_pixmap(name, px, color)
+        return self._pix[key]
+
+    def _on_theme(self):
+        self._pix = {}                     # 图标按主色染色，换主题要重做
+        super()._on_theme()
+
+    # ---------- 绘制 ----------
+    def paintEvent(self, e):
+        if not self.items:
+            return
+        p = painter(self)
+        d, rw = self.D, self.RING
+        icon_col = theme.text(0.94)
+        r = d / 2 - rw / 2
+        iw = max(8, int(round((d - 2 * rw - 6) * self.ICON_SCALE)))
+        for i, it in enumerate(self.items):
+            cx = i * (d + self.GAP) + d / 2
+            cy = self.height() / 2
+            rect = QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r)
+            # 轨道
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QtGui.QPen(theme.text(0.14), rw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawEllipse(rect)
+            # 电量弧（12 点起顺时针）
+            pct = max(0, min(100, int(it["percent"])))
+            p.setPen(QtGui.QPen(self._color(pct), rw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(rect, 90 * 16, int(-360 * pct / 100 * 16))
+            # 中间设备图标（pixmap 自带 2x DPR，按逻辑尺寸贴在圆心）
+            pm = self._icon(it.get("kind"), iw, icon_col)
+            if not pm.isNull():
+                p.drawPixmap(QtCore.QPointF(cx - iw / 2, cy - iw / 2), pm)
+
+
 class LaunchStrip(QtWidgets.QScrollArea):
     """启动器横条：应用多到放不下时，滚轮横向平滑滚动（不显示滚动条）。"""
     def __init__(self, parent=None):
@@ -487,10 +565,17 @@ class HomePage(Page):
         self.launch_row = self.strip.row
         self.build_launcher()
         self.pet = PetWidget()
+        self.batt = BatteryRings()
         # 播放卡贴左、四个按钮贴右，各自收窄；中间整块留给小形象
         self.media.setFixedWidth(200)
-        lay = vbox(hbox(self.media, (self.pet, 1), gw, spacing=12), self.strip, spacing=8)
+        lay = vbox(hbox(self.media, (self.pet, 1), gw, spacing=12),
+                   hbox((self.strip, 1), self.batt, spacing=8), spacing=8)
         self.setLayout(lay)
+
+    def set_periph(self, items):
+        """外设电量：dock 行右侧的圆环。"""
+        if hasattr(self, "batt"):
+            self.batt.set_data(items)
 
     def build_launcher(self):
         while self.launch_row.count():
