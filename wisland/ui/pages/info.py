@@ -489,7 +489,13 @@ class WeatherPage(Page):
         self.body.setLayout(vbox(hbox((left, 1), self.daily, spacing=16), self.facts, self.hourly, spacing=6))
         self.err = Label("", 13, level=2, align=Qt.AlignmentFlag.AlignCenter, wrap=True)
         self.err.hide()
-        self.setLayout(vbox(head, (self.body, 1), self.err, spacing=8))
+        # 统一页面高度后天气页会比容器高，套一层滚动，别把下面的小时预报裁掉
+        sc = ScrollArea()
+        inner = QtWidgets.QVBoxLayout(sc.inner)
+        inner.setContentsMargins(0, 0, 2, 0)
+        inner.addWidget(self.body)
+        inner.addStretch(1)
+        self.setLayout(vbox(head, (sc, 1), self.err, spacing=8))
         ctx.weather.cities_updated.connect(self.set_cities)
         ctx.weather.city_added.connect(self._added)
 

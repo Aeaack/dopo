@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""主页（正在播放 + 快捷操作 + 自定义启动器）与消息页（QQ / 微信 / 邮件提醒）。"""
+"""主页（正在播放 + 快捷操作 + 自定义启动器）与消息页（QQ / Discord / 邮件提醒）。"""
 from __future__ import annotations
 
 import os
@@ -608,9 +608,10 @@ def cfg_path():
 
 # ======================================================================== 消息
 class AppTile(Hoverable):
-    def __init__(self, kind: str, name: str, glyph: str, parent=None):
+    def __init__(self, kind: str, name: str, glyph: str, parent=None, icon: str | None = None):
         super().__init__(parent)
         self.kind, self.name, self.glyph = kind, name, glyph
+        self.icon = icon                    # 品牌 logo（assets 下的文件名）；有就用它替字形
         self.count = 0
         self.last = ""
         self.setFixedHeight(84)
@@ -633,9 +634,18 @@ class AppTile(Hoverable):
         cr = QtCore.QRectF(r.x() + 12, r.y() + 12, 30, 30)
         p.setBrush(col)
         p.drawEllipse(cr)
-        p.setFont(icon_font(14))
-        p.setPen(QtGui.QColor("white"))
-        p.drawText(cr, Qt.AlignmentFlag.AlignCenter, self.glyph)
+        if self.icon:
+            pm = asset_pixmap(self.icon, 17, QtGui.QColor("white"))
+            if not pm.isNull():
+                p.drawPixmap(QtCore.QPointF(cr.center().x() - 8.5, cr.center().y() - 8.5), pm)
+            else:
+                p.setFont(icon_font(14))
+                p.setPen(QtGui.QColor("white"))
+                p.drawText(cr, Qt.AlignmentFlag.AlignCenter, self.glyph)
+        else:
+            p.setFont(icon_font(14))
+            p.setPen(QtGui.QColor("white"))
+            p.drawText(cr, Qt.AlignmentFlag.AlignCenter, self.glyph)
         p.setFont(ui_font(13, W.DemiBold))
         p.setPen(theme.text())
         p.drawText(QtCore.QRectF(cr.right() + 8, cr.y(), 120, 30), Qt.AlignmentFlag.AlignVCenter, self.name)
@@ -650,7 +660,7 @@ class AppTile(Hoverable):
                    self.last or "")
 
 
-KIND_GLYPHS = {"qq": G.CHAT, "wechat": G.MESSAGE, "mail": G.MAIL, "phone": G.PHONE}
+KIND_GLYPHS = {"qq": G.CHAT, "discord": G.CHAT, "mail": G.MAIL, "phone": G.PHONE}
 
 
 class HistoryList(QtWidgets.QWidget, Themed):
@@ -659,6 +669,10 @@ class HistoryList(QtWidgets.QWidget, Themed):
     ROW_H = 68
     GAP = 8
     ICON = 36
+    # 没有 toast 图标时用内置应用图标，跟手机通知卡片保持同样观感
+    KIND_ICONS = {
+        "discord": os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "discord_badge.png"),
+    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -673,7 +687,7 @@ class HistoryList(QtWidgets.QWidget, Themed):
 
     # --- 应用图标：手机通知带原 App 图标就画图标，否则用品牌色 + 字形 ---
     def _icon(self, r: dict) -> QtGui.QPixmap | None:
-        path = r.get("icon")
+        path = r.get("icon") or self.KIND_ICONS.get(r.get("kind") or "")
         if not path:
             return None
         if path not in self._icons:
@@ -757,7 +771,7 @@ class MessagesPage(Page):
         super().__init__(ctx)
         self.tiles = {
             "qq": AppTile("qq", "QQ", G.CHAT),
-            "wechat": AppTile("wechat", "微信", G.MESSAGE),
+            "discord": AppTile("discord", "Discord", G.CHAT, icon="discord.png"),
             "mail": AppTile("mail", "邮件", G.MAIL),
             "phone": AppTile("phone", "手机", G.PHONE),
         }

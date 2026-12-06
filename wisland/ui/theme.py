@@ -17,6 +17,7 @@ class G:
     PHONE = "\uE8EA"
     STOCK = "\uEAFC"
     SUN = "\uE706"
+    MOON = "\uE708"        # 月牙：控制页「夜间模式」开关
     CLOUD = "\uE753"
     SLIDERS = "\uE9E9"
     WINDOWS = "\uE7C4"
@@ -277,7 +278,7 @@ class Theme(QtCore.QObject):
 
 KIND_COLORS = {
     "qq": QtGui.QColor("#12b7f5"),
-    "wechat": QtGui.QColor("#07c160"),
+    "discord": QtGui.QColor("#5865F2"),
     "mail": QtGui.QColor("#ff9f0a"),
     "phone": QtGui.QColor("#2f6bff"),
     "stock": QtGui.QColor("#ff5a52"),

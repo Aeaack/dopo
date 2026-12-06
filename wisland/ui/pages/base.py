@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from PySide6 import QtCore, QtWidgets
 
+from ...core.config import cfg
+
 
 class Page(QtWidgets.QWidget):
     key = "page"
@@ -17,7 +19,12 @@ class Page(QtWidgets.QWidget):
         self.active = False
 
     def preferred_height(self) -> int:
-        return self.height
+        """island.page_height 设了大于 0 的数就用它（所有页面等高）；0 = 各页按自己的内容。"""
+        try:
+            fixed = int(cfg.get("island.page_height", 0) or 0)
+        except Exception:                       # noqa: BLE001
+            fixed = 0
+        return fixed if fixed > 0 else self.height
 
     def set_height(self, h: int):
         if h != self.height:

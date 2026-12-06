@@ -10,6 +10,7 @@ import time
 
 from PySide6 import QtCore, QtGui
 
+from ..core.config import cfg
 from .anim import clamp, ease_out
 from .skins import endfield
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
@@ -18,9 +19,73 @@ from .widgets import rounded_pixmap
 Qt = QtCore.Qt
 H_IDLE = 34
 _ACT_FM = None      # 提示标题/副标题的字形度量缓存（每帧都要用，别反复建 QFont）
+
+
+_NO_LINE_START = "、。，．,.!?！？：；）」』】》›»…,.;:)]}"
+
+
+def _wrap2(fm: QtGui.QFontMetrics, text: str, width: float) -> list[str]:
+    """按字符折成最多两行：标点不起行、英文尽量在空格处断，第二行还放不下就省略号收尾。"""
+    text = " ".join((text or "").split())
+    if not text or fm.horizontalAdvance(text) <= width:
+        return [text]
+    line1, last_space, i = "", -1, 0
+    while i < len(text):
+        ch = text[i]
+        if fm.horizontalAdvance(line1 + ch) <= width:
+            line1 += ch
+            if ch == " ":
+                last_space = len(line1) - 1
+            i += 1
+            continue
+        if ch in _NO_LINE_START and line1:
+            # 断点正好落在标点上（可能是连着好几个，如「。」」），一起兜到上一行
+            while i < len(text) and text[i] in _NO_LINE_START:
+                line1 += text[i]
+                i += 1
+        elif last_space > 0 and (i - last_space) <= 16:
+            # 英文句子：在最近的空格处断，避免把单词切成两半
+            head = line1[:last_space].rstrip()
+            if head:
+                line1, i = head, last_space + 1
+        break
+    rest = text[i:].lstrip()
+    return [line1, fm.elidedText(rest, Qt.TextElideMode.ElideRight, int(width))]
+
+
+_CLOCK_FONT = None
+
+
+def clock_text() -> str:
+    """收起态时钟：默认带秒，可在托盘菜单里关掉。"""
+    fmt = "%H:%M:%S" if cfg.get("island.clock_seconds", True) else "%H:%M"
+    return time.strftime(fmt, time.localtime())
+
+
+def clock_font() -> QtGui.QFont:
+    global _CLOCK_FONT
+    if _CLOCK_FONT is None:
+        f = ui_font(15, W.DemiBold, num=True)
+        try:
+            f.setFeature(QtGui.QFont.Tag("tnum"), 1)    # 等宽数字：秒数跳动时整串不会左右抖
+        except Exception:                               # noqa: BLE001
+            pass
+        _CLOCK_FONT = f
+    return _CLOCK_FONT
+
+
+def _act_fm():
+    global _ACT_FM
+    if _ACT_FM is None:
+        _ACT_FM = (QtGui.QFontMetrics(ui_font(13, W.DemiBold)), QtGui.QFontMetrics(ui_font(12)))
+    return _ACT_FM
 H_MEDIA = 36
+H_MEDIA2 = 52      # 歌词 + 翻译两行时的胶囊高度
 H_ACT = 40
 H_SUB = 60          # 实时字幕：上日语、下中文两行
+H_ACT2 = 58         # 提示折行后的高度（标题一行 + 正文两行）
+W_ACT_MAX = 560     # 提示单行最宽（再加宽就该折行了）
+W_ACT_WRAP = 520    # 折行时的宽度
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
 W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普通收起态的 3 倍）
 
@@ -278,13 +343,6 @@ class PetFace:
             p.drawPath(path)
 
 
-def _act_fm():
-    global _ACT_FM
-    if _ACT_FM is None:
-        _ACT_FM = (QtGui.QFontMetrics(ui_font(13, W.DemiBold)), QtGui.QFontMetrics(ui_font(12)))
-    return _ACT_FM
-
-
 class CompactView:
     def __init__(self):
         self.media: dict = {}
@@ -342,6 +400,13 @@ class CompactView:
             pos += time.monotonic() - float(m.get("stamp") or time.monotonic())
         dur = float(m.get("duration") or 0)
         return min(pos, dur) if dur > 0 else pos
+
+    def lyric_has_trans(self) -> bool:
+        """整首歌是否有翻译：决定媒体胶囊要不要留两行的高度（逐行判断会一直跳高度）。"""
+        if not cfg.get("media.lyrics_trans", True):
+            return False
+        lyr = self.lyrics
+        return bool(lyr and getattr(lyr, "trans", None) and any(lyr.trans))
 
     def lyric_now(self) -> tuple[int, str, str]:
         """-> (行号, 歌词, 翻译)；没有歌词 / 没在播放时行号为 -1。"""
@@ -413,6 +478,44 @@ class CompactView:
         return self.mode() in ("media", "activity", "pet", "subtitle") or time.monotonic() - self._view_t < 1.4
 
     # --- 尺寸 ---
+    def size_hint(self) -> tuple[float, float]:
+        m = self.mode()
+        nb = sum(1 for v in self.badges.values() if v)
+        if m == "activity":
+            a = self.activity
+            t = a.get("type")
+            h = endfield.height(self._act_age()) if endfield.enabled() else H_ACT
+            if t in ("volume", "brightness"):
+                return 280, h
+            w, lines = self._activity_size()
+            if lines > 1:
+                h = max(h, H_ACT2)      # 折行要占两行正文，胶囊跟着长高一点
+            return w, h
+        if m == "subtitle":
+            return W_TEXT + nb * 12, H_SUB                        # 固定宽度：说话时不会一直伸缩
+        if m == "media":
+            if not self.playing() and not self.media.get("title"):
+                return 190 + nb * 12, H_MEDIA
+            h = H_MEDIA2 if self.lyric_has_trans() else H_MEDIA
+            return max(300, self._lyr_w) + 34 + nb * 12, h
+        if m == "pet":
+            return 150 + nb * 14, H_IDLE
+        tw = QtGui.QFontMetrics(clock_font()).horizontalAdvance(clock_text())
+        w = max(150, 18 + tw + 20) + (64 if self.weather else 0) + nb * 14
+        return w, H_IDLE
+
+    def _activity_size(self) -> tuple[float, int]:
+        """提示的宽度与行数：一行能放进 W_ACT_MAX 就加宽，否则按 W_ACT_WRAP 折成两行。"""
+        a = self.activity or {}
+        title = a.get("title", "") or ""
+        sub = a.get("sub", "") or ""
+        fm, fm2 = _act_fm()
+        base = 9 + 26 + 10 + 14 + 6                  # 左内距 + 图标 + 间隙 + 右内距 + 余量
+        one = base + fm.horizontalAdvance(title) + ((10 + fm2.horizontalAdvance(sub)) if sub else 0)
+        if one <= W_ACT_MAX:
+            return clamp(one, 220, W_ACT_MAX), 1
+        return W_ACT_WRAP, 2
+
     def _act_age(self) -> float:
         """当前提示已经出现了多久（秒）。"""
         if not self.activity:
@@ -432,29 +535,6 @@ class CompactView:
         if not endfield.enabled() or self.mode() != "activity":
             return 0.0
         return endfield.roundness(self._act_age())
-
-    def size_hint(self) -> tuple[float, float]:
-        m = self.mode()
-        nb = sum(1 for v in self.badges.values() if v)
-        if m == "activity":
-            a = self.activity
-            t = a.get("type")
-            h = endfield.height(self._act_age()) if endfield.enabled() else H_ACT
-            if t in ("volume", "brightness"):
-                return 280, h
-            fm, fm2 = _act_fm()
-            w = 70 + fm.horizontalAdvance(a.get("title", "")) + fm2.horizontalAdvance(a.get("sub", ""))
-            return clamp(w + 24, 220, 460), h
-        if m == "subtitle":
-            return W_TEXT + nb * 12, H_SUB                        # 固定宽度：说话时不会一直伸缩
-        if m == "media":
-            if not self.playing() and not self.media.get("title"):
-                return 190 + nb * 12, H_MEDIA
-            return max(300, self._lyr_w) + 34 + nb * 12, H_MEDIA
-        if m == "pet":
-            return 150 + nb * 14, H_IDLE
-        w = 150 + (64 if self.weather else 0) + nb * 14
-        return w, H_IDLE
 
     # --- 绘制 ---
     def paint(self, p: QtGui.QPainter, r: QtCore.QRectF, alpha: float, peak: float):
@@ -484,6 +564,24 @@ class CompactView:
         p.restore()
         if m != "activity":
             self._paint_dots(p, r, alpha)
+
+    def _paint_ripples(self, p, r, a, act):
+        """终末地式的三圈波纹：从左侧图标圆向外扩散，颜色跟随提示色。"""
+        rings = endfield.ripples(self._act_age())
+        if not rings:
+            return
+        cy = r.center().y()
+        cx = r.x() + 9 + 13          # 图标圆心（与 _paint_activity 的 cr 对齐）
+        col = act.get("color")
+        base = QtGui.QColor(col) if col is not None else QtGui.QColor(255, 255, 255)
+        p.save()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for d, av in rings:
+            c = QtGui.QColor(base)
+            c.setAlphaF(max(0.0, min(1.0, av * a)))
+            p.setPen(QtGui.QPen(c, 1.6))
+            p.drawEllipse(QtCore.QPointF(cx, cy), d / 2, d / 2)
+        p.restore()
 
     def _paint_dots(self, p, r, alpha):
         """（已关闭）切换视图时不显示页码小圆点。"""
@@ -565,7 +663,7 @@ class CompactView:
 
     def _badges(self, p, right: float, cy: float, a: float) -> float:
         x = right
-        for kind in ("mail", "wechat", "qq"):
+        for kind in ("mail", "discord", "qq"):
             if self.badges.get(kind):
                 c = QtGui.QColor(KIND_COLORS.get(kind, KIND_COLORS["other"]))
                 c.setAlphaF(a)
@@ -577,11 +675,11 @@ class CompactView:
 
     def _paint_idle(self, p, r, a):
         cy = r.center().y()
-        now = time.localtime()
-        p.setFont(ui_font(15, W.DemiBold, num=True))
+        p.setFont(clock_font())
         p.setPen(theme.text(a))
-        txt = time.strftime("%H:%M", now)
-        p.drawText(QtCore.QRectF(r.x() + 18, r.y(), 80, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
+        txt = clock_text()
+        p.drawText(QtCore.QRectF(r.x() + 18, r.y(), 110, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
         x = r.right() - 16
         x = self._badges(p, x, cy, a) - 4
         if self.weather:
@@ -646,9 +744,12 @@ class CompactView:
         title = self.media.get("title", "")
         artist = self.media.get("artist", "")
         text = f"{title}  ·  {artist}" if artist else title
-        idx, line, _tr = self.lyric_now()
+        idx, line, tr = self.lyric_now()
         if line:
             text = line
+        two = bool(line and tr) and cfg.get("media.lyrics_trans", True)   # 开关关掉就只显示原文
+        lyr_rect = (QtCore.QRectF(tx, r.y() + 5, tw, 21) if two
+                    else QtCore.QRectF(tx, r.y(), tw, r.height()))
         if idx != self._lyr_idx:                      # 换行：旧行上移淡出，新行从下方淡入
             self._lyr_prev = self._lyr_cur if self._lyr_idx != -2 else ""
             self._lyr_idx, self._lyr_t = idx, t
@@ -658,10 +759,10 @@ class CompactView:
         fm = QtGui.QFontMetrics(p.font())
         full = fm.horizontalAdvance(text)
         p.save()
-        p.setClipRect(QtCore.QRectF(tx, r.y(), tw, r.height()))
+        p.setClipRect(lyr_rect)
         if k < 1 and self._lyr_prev:
             p.setPen(theme.text(a * (1 - k)))
-            p.drawText(QtCore.QRectF(tx, r.y() - 9 * k, tw, r.height()),
+            p.drawText(lyr_rect.translated(0, -9 * k),
                        Qt.AlignmentFlag.AlignVCenter | (Qt.AlignmentFlag.AlignHCenter if line else Qt.AlignmentFlag.AlignLeft),
                        fm.elidedText(self._lyr_prev, Qt.TextElideMode.ElideRight, int(tw)))
         p.translate(0, 9 * (1 - k) if self._lyr_prev else 0)
@@ -670,14 +771,14 @@ class CompactView:
         if full <= tw:
             # 歌词居中显示；歌名 · 歌手靠左
             h_al = Qt.AlignmentFlag.AlignHCenter if line else Qt.AlignmentFlag.AlignLeft
-            p.drawText(QtCore.QRectF(tx, r.y(), tw, r.height()), Qt.AlignmentFlag.AlignVCenter | h_al, text)
+            p.drawText(lyr_rect, Qt.AlignmentFlag.AlignVCenter | h_al, text)
         else:
             gap = 40
             period = (full + gap) / 34.0      # 34 px/s
             ph = (t % (period + 2.0))
             off = 0 if ph < 2.0 else (ph - 2.0) * 34.0
             for k in (0, 1):
-                p.drawText(QtCore.QRectF(tx - off + k * (full + gap), r.y(), full + 4, r.height()),
+                p.drawText(QtCore.QRectF(tx - off + k * (full + gap), lyr_rect.y(), full + 4, lyr_rect.height()),
                            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
             # 两端渐隐
             for left in (True, False):
@@ -685,6 +786,14 @@ class CompactView:
                 g.setColorAt(0 if left else 1, QtGui.QColor(0, 0, 0, 255))
                 g.setColorAt(1 if left else 0, QtGui.QColor(0, 0, 0, 0))
             # （渐隐需要独立图层，代价较高，这里省略，靠裁剪即可）
+        if two:
+            p.setClipRect(QtCore.QRectF(tx, r.y(), tw, r.height()))   # 翻译在歌词行下面，得放宽裁剪
+            p.setFont(ui_font(11, W.Medium))                 # 13 × 0.85 ≈ 11
+            fm3 = QtGui.QFontMetrics(p.font())
+            p.setPen(theme.text3(a * 0.92))
+            p.drawText(QtCore.QRectF(tx, r.y() + 25, tw, 18),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter,
+                       fm3.elidedText(tr, Qt.TextElideMode.ElideRight, int(tw)))
         p.restore()
 
     def _paint_activity(self, p, r, a):
@@ -709,24 +818,6 @@ class CompactView:
             p.setOpacity(max(0.0, min(1.0, k)))
             self._paint_activity_stacked(p, r, a, act)
             p.restore()
-
-    def _paint_ripples(self, p, r, a, act):
-        """终末地式的三圈波纹：从左侧图标圆向外扩散，颜色跟随提示色。"""
-        rings = endfield.ripples(self._act_age())
-        if not rings:
-            return
-        cy = r.center().y()
-        cx = r.x() + 9 + 13          # 图标圆心（与图标圆对齐）
-        col = act.get("color")
-        base = QtGui.QColor(col) if col is not None else QtGui.QColor(255, 255, 255)
-        p.save()
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        for d, av in rings:
-            c = QtGui.QColor(base)
-            c.setAlphaF(max(0.0, min(1.0, av * a)))
-            p.setPen(QtGui.QPen(c, 1.6))
-            p.drawEllipse(QtCore.QPointF(cx, cy), d / 2, d / 2)
-        p.restore()
 
     def _paint_activity_stacked(self, p, r, a, act=None):
         """展开态：图标放大到 34，标题 15 半粗在上、副标题 12 在下。"""
@@ -827,11 +918,30 @@ class CompactView:
             return
         title = act.get("title", "")
         sub = act.get("sub", "")
+        avail = r.right() - 14 - x
+        tc = act.get("title_color")
+        sc = act.get("sub_color")
+        if sub and r.height() >= H_ACT2 - 2:
+            # 折行态：标题占第一行，正文最多两行，整段都能读到
+            p.setFont(ui_font(13, W.DemiBold))
+            fm1 = QtGui.QFontMetrics(p.font())
+            p.setPen(QtGui.QColor(tc) if tc else theme.text(a))
+            p.drawText(QtCore.QRectF(x, r.y() + 5, avail, 17),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       fm1.elidedText(title, Qt.TextElideMode.ElideRight, int(avail)))
+            p.setFont(ui_font(12))
+            fm2 = QtGui.QFontMetrics(p.font())
+            p.setPen(QtGui.QColor(sc) if sc else theme.text2(a))
+            lines = _wrap2(fm2, sub, avail)
+            p.drawText(QtCore.QRectF(x, r.y() + 21, avail, 15),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, lines[0])
+            if len(lines) > 1:
+                p.drawText(QtCore.QRectF(x, r.y() + 36, avail, 15),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, lines[1])
+            return
         p.setFont(ui_font(13, W.DemiBold))
         fm = QtGui.QFontMetrics(p.font())
         tw = fm.horizontalAdvance(title)
-        avail = r.right() - 14 - x
-        tc = act.get("title_color")
         p.setPen(QtGui.QColor(tc) if tc else theme.text(a))
         p.drawText(QtCore.QRectF(x, r.y(), min(tw + 2, avail), r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    fm.elidedText(title, Qt.TextElideMode.ElideRight, int(avail)))

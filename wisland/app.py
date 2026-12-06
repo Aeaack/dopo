@@ -299,27 +299,42 @@ def main():
     # ---------------- 消息提醒 ----------------
     def on_notified(n):
         kind = n.get("kind", "other")
-        glyph = {"mail": G.MAIL, "qq": G.CHAT, "wechat": G.MESSAGE, "phone": G.PHONE}.get(kind, G.BELL)
+        glyph = {"mail": G.MAIL, "qq": G.CHAT, "discord": G.CHAT, "phone": G.PHONE}.get(kind, G.BELL)
+        title = n.get("name", kind)
         if kind == "mail":
             sub = "新邮件"
         elif kind == "phone":
             # 手机通知的 title 常常就是应用名（"QQ"），那样跟左边标题重复；
             # 有正文就显示正文，没有才退回标题
             name = (n.get("name") or "").strip()
-            title = (n.get("title") or "").strip()
+            head = (n.get("title") or "").strip()      # 别覆盖上面的 title（那是胶囊标题位）
             body = (n.get("text") or "").strip()
             if body:
                 sub = body
-            elif title and title.casefold() != name.casefold():
-                sub = title
+            elif head and head.casefold() != name.casefold():
+                sub = head
             else:
                 sub = "新通知"
         else:
-            sub = n.get("sender") or "新消息"
+            # QQ / Discord 有正文时优先显示正文，否则退回发送者
+            sender = (n.get("sender") or "").strip()
+            body = (n.get("text") or "").strip()
+            if kind == "discord" and sender and sender != body:
+                # 迷你胶囊里把「谁说的」放到标题位，正文放副标题（Discord 的 logo 已经表明来源）
+                title, sub = sender, body or "新消息"
+            else:
+                sub = body or sender or "新消息"
         compact.pet.react("surprise")
         P["home"].pet.face.react("surprise")
-        island.activity({"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
-                         "title": n.get("name", kind), "sub": sub}, 4.0)
+        act = {"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
+               "title": title, "sub": sub}
+        if kind == "discord":                  # 品牌 logo 替代字形
+            from .ui.skins import endfield as _ef
+            fg = _ef.BADGE_DARK if _ef.enabled() else "#FFFFFF"   # 终末地是黄绿底，用深色才看得清
+            logo = asset_pixmap("discord.png", 22, QtGui.QColor(fg))
+            if not logo.isNull():
+                act["icon"] = logo
+        island.activity(act, 4.0)
         if P["msg"].active:
             P["msg"].refresh()
 
@@ -482,6 +497,13 @@ def main():
         for mode, label in (("hover", "悬停展开"), ("always", "常驻展开"), ("never", "长关")):
             a = em.addAction(("✓  " if island.expand_mode() == mode else "    ") + label)
             a.triggered.connect(lambda _=False, m=mode: island.set_expand_mode(m))
+        a = menu.addAction(("✓  " if cfg.get("media.lyrics_trans", True) else "    ") + "歌词显示翻译")
+        a.setToolTip("关掉后只显示原文，胶囊会矮一行（36 → 52 变回 36）")
+        a.triggered.connect(lambda: (cfg.set("media.lyrics_trans", not cfg.get("media.lyrics_trans", True)),
+                                     ctx.island._kick()))
+        a = menu.addAction(("✓  " if cfg.get("island.clock_seconds", True) else "    ") + "时钟显示秒数")
+        a.triggered.connect(lambda: (cfg.set("island.clock_seconds", not cfg.get("island.clock_seconds", True)),
+                                     ctx.island._kick()))
         a = menu.addAction("收起时显示极简细边")
         a.setCheckable(True)
         a.setChecked(island.edge_strip)
@@ -535,13 +557,15 @@ def main():
     def on_pt(on):
         home.a_pt.set_on(on, None, "可穿透")
         if on:
-            compact.set_view("pet")            # 穿透时直接显示小形象
+            # 穿透时默认换成小形象（省的挡视线），但有歌在放就保留音乐视图，别把歌词顶掉
+            if not compact.media.get("title"):
+                compact.set_view("pet")
             island._kick()
     island.mode_changed.connect(on_mode)
     island.passthrough_changed.connect(on_pt)
     on_mode(island.expand_mode())
     home.a_pt.set_on(island.passthrough(), None, "可穿透")
-    if island.passthrough():
+    if island.passthrough() and not compact.media.get("title"):
         compact.set_view("pet")
     island.nav.add_right_button(G.GEAR, "设置", lambda: show_menu(QtGui.QCursor.pos()))
     # 穿透开关：和主页那个「可穿透」同一个图标，尺寸跟齿轮一致

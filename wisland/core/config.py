@@ -24,7 +24,7 @@ DEFAULTS: dict = {
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
         "theme": "auto",            # auto / light / dark / rouge / sky / endfield
-        "anim_style": "endfield",   # endfield = 图标弹出+波纹的提示动画 / classic = 原版
+        "anim_style": "endfield",   # endfield = 撑高+波纹的提示动画 / classic = 原版
         "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏；False = 全屏也显示（菜单可切）
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,
@@ -35,6 +35,8 @@ DEFAULTS: dict = {
         "expand_mode": "hover",     # hover = 悬停展开 / always = 常驻展开 / never = 保持收起
         "pinned": False,            # 旧版"保持展开"（兼容）
         "compact_view": "clock",    # 收起态视图：clock / pet / music（滚轮切换）
+        "clock_seconds": True,      # 收起态时钟是否显示秒数
+        "page_height": 240,         # 展开后所有页统一高度（= 主页高度）；0 = 每页按自己内容
         "edge_strip": False,        # 收起时仅显示沿吸附边的 4 像素细条
         "reset_tab_after_s": 600,   # 收起超过这么久（秒）再打开时回到主页；0 = 总是记住上次的页面
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
@@ -47,7 +49,13 @@ DEFAULTS: dict = {
     },
     "media": {
         "auto_show": True,           # 开始播放时收起态自动切到音乐（暂停 8 秒后切回）
-        "lyrics": True,              # 收起态显示歌词（网易云优先，LRCLIB 回退）
+        "lyrics": True,
+        "lyrics_trans": True,       # 歌词第二行显示翻译（托盘菜单可关）
+        # 手动绑定歌词：{"歌名": 网易云id}。Apple Music 常给罗马字歌名，中文库只有假名，
+        # 自动匹配不到时在这里绑一次即可（例：{"Pokémon All Stars 1025": 3423852261}）
+        "lyrics_ids": {},
+        # 歌词时间偏移（秒）：{"歌名": 2.5}，正数往后推；也可写进 data/lyrics_offsets.json
+        "lyrics_offsets": {},              # 收起态显示歌词（网易云优先，LRCLIB 回退）
         "netease_log": True,         # 读取网易云本地日志获得播放状态与进度（网易云默认不接入系统媒体控件）
         "priority": ["cloudmusic", "bilibili", "chrome", "zen", "msedge", "firefox"],
     },
@@ -56,21 +64,26 @@ DEFAULTS: dict = {
         "toast_apps": {
             "QQ": {"name": "QQ", "kind": "qq"},
             "ThunderbirdToast": {"name": "邮件", "kind": "mail"},
-            "Weixin": {"name": "微信", "kind": "wechat"},
+            "com.squirrel.Discord.Discord": {"name": "Discord", "kind": "discord"},
             # 手机投屏工具（OPPO 互联 / 小米互联等）转发过来的手机通知
             "com.oplus.devicespace": {"name": "手机", "kind": "phone"},
         },
+        # AUMID 形态不固定的应用（微信 4.0 / QQNT）：PrimaryId 里含这些关键字也算命中
+        # 探针抓到真实 AUMID 后，建议把精确前缀补进上面的 toast_apps
+        "toast_fuzzy": {
+            "discord": {"name": "Discord", "kind": "discord"},
+        },
         # 任务栏闪烁（FlashWindow）的进程 -> 显示名 / 类型
         "flash_processes": {
-            "weixin.exe": {"name": "微信", "kind": "wechat"},
-            "wechat.exe": {"name": "微信", "kind": "wechat"},
+            "discord.exe": {"name": "Discord", "kind": "discord"},
             "qq.exe": {"name": "QQ", "kind": "qq"},
             "thunderbird.exe": {"name": "邮件", "kind": "mail"},
         },
         "phone_preview": True,   # 手机通知是否保留正文（False = 只留应用名和标题）
+        "chat_preview": True,    # QQ / Discord toast 是否保留消息正文（False = 只留发送者）
         "open": {
             "qq": "",          # 例：C:/Program Files/Tencent/QQNT/QQ.exe
-            "wechat": "",      # 例：C:/Program Files/Tencent/Weixin/Weixin.exe
+            "discord": "",     # 例：C:/Users/<你>/AppData/Local/Discord/app-<版本>/Discord.exe
             "mail": "",        # 例：C:/Program Files/Mozilla Thunderbird/thunderbird.exe
         },
     },
@@ -106,6 +119,7 @@ DEFAULTS: dict = {
         "devices": [],              # 例：{"name":"客厅灯","ip":"192.168.1.23","token":"<32 位>","kind":"light","model":"yeelink.light.color8"}
         # kind: light / plug / ac / fan / sensor；默认 siid/piid 见 services/mihome.py，
         # 型号不同可用 "props": {"power": [2, 1], "brightness": [2, 2]} 覆盖
+        "timers": [],               # 空调定时（本地倒计时）：[{ip, until(时间戳), minutes, power}]
     },
     "peripheral": {
         # 无线外设（MCHOSE 鼠标 / 键盘）电量：厂商 HID 协议直读，不需要 M HUB

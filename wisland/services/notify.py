@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""消息提醒：QQ / 微信 / 邮件。
+"""消息提醒：QQ / Discord / 邮件。
 
 三个来源（另有手机镜像，见下）：
   A. 轮询 Windows 通知数据库 wpndatabase.db（只读），新出现的 toast 按 PrimaryId 前缀映射。
@@ -9,8 +9,9 @@
 手机镜像：OPPO 互联等"手机投屏到 PC"的工具会把手机通知转成 Windows toast，
 标题形如「手机微信 | 张三」，正文是通知内容。映射表里把它的 AUMID 配上即可读取。
 
-隐私：不对外暴露消息正文；邮件连发件人都不带。QQ/微信 仅可选带 "sender"（toast 第一行文字）。
-手机通知按 notify.phone_preview 决定是否保留正文（默认开，否则只留应用名和标题）。
+QQ / Discord：toast 第一段 <text> 是发送者 / 群名，后续段是消息正文。AUMID 形态不固定的客户端
+（微信 4.0 等）用 notify.toast_fuzzy 关键字兜底，探针抓到真实 AUMID 后建议补进 toast_apps。
+正文由 notify.chat_preview 控制（默认开）；手机通知由 notify.phone_preview 控制；邮件不带正文。
 """
 from __future__ import annotations
 
@@ -53,6 +54,10 @@ _TEXT_RE = re.compile(r"<text\b[^>]*>(.*?)</text>", re.S | re.I)
 _LOGO_RE = re.compile(r"<image\b[^>]*src=\"([^\"]+)\"[^>]*placement=\"appLogoOverride\"", re.S | re.I)
 
 
+def _plain(t: str) -> str:
+    return _BIDI.sub("", t or "").strip() if t else t
+
+
 def toast_texts(payload) -> list[str]:
     """toast XML 里所有 <text>，按出现顺序。"""
     out = []
@@ -61,7 +66,8 @@ def toast_texts(payload) -> list[str]:
         for m in _TEXT_RE.finditer(s):
             t = re.sub(r"<[^>]+>", "", m.group(1))
             t = (t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
-                 .replace("&apos;", "'").replace("&amp;", "&")).strip()
+                 .replace("&apos;", "'").replace("&amp;", "&"))
+            t = _plain(t)
             if t:
                 out.append(t)
     except Exception:  # noqa: BLE001
@@ -80,6 +86,20 @@ def toast_logo(payload) -> str:
         return p if os.path.exists(p) else ""
     except Exception:  # noqa: BLE001
         return ""
+
+
+_DISCORD_CHANNEL = re.compile(r"\s*[\(（]\s*#[^)）]*[\)）]\s*$")
+# Discord 会给名字/频道套方向隔离符（U+2068/2069 等），肉眼不可见但会占宽度、影响排版
+_BIDI = re.compile("[\u2066-\u2069\u202a-\u202e\u200e\u200f\ufeff]")
+
+
+def clean_discord_sender(name: str) -> str:
+    """Discord 的 toast 第一段常是「人名 (#频道, 文字頻道)」，只留人名。
+
+    原串里还夹着方向隔离符（U+2068/U+2069），一并去掉，否则名字两侧会多出不可见宽度。
+    """
+    txt = _BIDI.sub("", name or "")
+    return _DISCORD_CHANNEL.sub("", txt.strip()).strip()
 
 
 def split_phone_title(title: str) -> tuple[str, str]:
@@ -318,14 +338,36 @@ class NotifyService(QtCore.QObject):
         self.counts_changed.emit(dict(self.counts))
 
     @staticmethod
-    def _map_handler(primary: str, apps: dict):
+    def _map_handler(primary: str, apps: dict, fuzzy: dict | None = None):
         # 前缀后必须是结尾或非字母数字（'ThunderbirdToast-990…' 命中，'QQExtension_…' 不命中）
-        for prefix, m in apps.items():
+        for prefix, m in (apps or {}).items():
             if primary and primary.startswith(prefix):
                 rest = primary[len(prefix):]
                 if not rest or not rest[0].isalnum():
-                    return m
+                    return None if m.get("kind") == "wechat" else m   # 微信已由 Discord 取代
+        # 微信 4.0 / QQNT 的 AUMID 形态不固定：关键字兜底，排除分享 / 扩展这类非消息 handler
+        low = (primary or "").lower()
+        if not any(x in low for x in ("share", "extension")):
+            for kw, m in (fuzzy or {}).items():
+                if kw in low:
+                    return None if m.get("kind") == "wechat" else m   # 旧配置里残留的微信映射一律忽略
         return None
+
+    _dc_samples = 0
+
+    def _sample_discord(self, primary, texts, payload):
+        """前几条 Discord 通知留个样本，方便核对正文/发送者到底是哪一段。"""
+        if NotifyService._dc_samples >= 5:
+            return
+        NotifyService._dc_samples += 1
+        try:
+            from ..core.config import DATA_DIR
+            path = os.path.join(DATA_DIR, "discord_toast_samples.log")
+            raw = payload.decode("utf-8", "ignore") if isinstance(payload, bytes) else str(payload)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"\n===== {primary} =====\ntexts={texts!r}\n{raw[:1500]}\n")
+        except Exception:                      # noqa: BLE001
+            pass
 
     def _tick(self):
         if self._busy or not self._running:
@@ -371,20 +413,33 @@ class NotifyService(QtCore.QObject):
         if not rows:
             return
         apps = cfg.get("notify.toast_apps") or {}
+        fuzzy = cfg.get("notify.toast_fuzzy") or {}
         for _id, primary, arrival, ntype, payload in rows:
             try:
                 if str(ntype or "").lower() not in ("toast", ""):
                     continue
-                m = self._map_handler(str(primary or ""), apps)
+                m = self._map_handler(str(primary or ""), apps, fuzzy)
                 if not m:
                     continue
                 kind = m.get("kind", "other")
                 d = {"kind": kind, "name": m.get("name", kind), "source": "toast",
                      "time": filetime_to_epoch(arrival)}
-                if kind in ("qq", "wechat"):
-                    s = toast_first_text(payload)
-                    if s:
-                        d["sender"] = s
+                if kind in ("qq", "discord"):
+                    # 第一段 <text> 是发送者 / 群名，后面的是消息正文
+                    texts = toast_texts(payload)
+                    if kind == "discord":
+                        self._sample_discord(primary, texts, payload)
+                    if texts:
+                        sender = texts[0]
+                        if kind == "discord":
+                            sender = clean_discord_sender(sender)
+                        d["sender"] = sender[:40]
+                    if cfg.get("notify.chat_preview", True) and len(texts) > 1:
+                        d["text"] = " ".join(texts[1:])[:200]
+                    if kind == "qq":              # Discord 统一用我们的 logo，不取 toast 头像
+                        logo = toast_logo(payload)
+                        if logo:
+                            d["icon"] = logo
                 elif kind == "phone":
                     texts = toast_texts(payload)
                     app, head = split_phone_title(texts[0] if texts else "")
@@ -405,12 +460,13 @@ class NotifyService(QtCore.QObject):
     def recent_mapped(self, n: int = 3) -> list[dict]:
         """数据库里最近 n 条已映射通知（阻塞，供测试；不含正文）。"""
         apps = cfg.get("notify.toast_apps") or {}
+        fuzzy = cfg.get("notify.toast_fuzzy") or {}
         rows = self._query(
             "SELECT n.Id, h.PrimaryId, n.ArrivalTime, n.Type, n.Payload FROM Notification n "
             "JOIN NotificationHandler h ON h.RecordId = n.HandlerId ORDER BY n.Id DESC LIMIT 500")
         out = []
         for _id, primary, arrival, ntype, payload in rows:
-            m = self._map_handler(str(primary or ""), apps)
+            m = self._map_handler(str(primary or ""), apps, fuzzy)
             if m and str(ntype or "").lower() == "toast":
                 d = {"id": _id, "kind": m.get("kind"), "time": filetime_to_epoch(arrival),
                      "sender_len": len(toast_first_text(payload))}
